@@ -191,21 +191,24 @@ def _bwd_prefix_delta_bshd(
 def _bwd_prefix_dv_residual_bshd(
     Q,
     K,
+    V,
     DO,
     DO_SCALED,
     INV_L,
+    DELTA,
     DV,
+    DK,
     sm_scale,
     N_CTX: tl.constexpr,
     N_HEAD: tl.constexpr,
     HEAD_DIM: tl.constexpr,
     PREFIX_N: tl.constexpr = 32,
 ):
-    """Tiny (1, B*H) causal prefix dV residual correcting BF16 p_h & do_scaled rounding on keys 0..31.
+    """Fused (B*H,) causal prefix residual correcting BF16 rounding on keys 0..31 for BOTH dV and dK.
 
-    Uses exact algebraic identity:
-        P_exact @ dO - p_h @ dO_scaled = (P_exact - p_h * inv_l) @ dO + p_h @ (dO * inv_l - dO_scaled)
-    Both residual factors are O(1e-3), so BF16 tensor core dots achieve O(1e-6) accuracy in ~4 us!
+    Uses exact algebraic identities so both residual factors are O(1e-3) and BF16 dots reach O(1e-6) accuracy:
+      dV corr: (P_exact - p_h * inv_l) @ dO + p_h @ (dO * inv_l - dO_scaled)
+      dK corr: (dS_exact^T - dS_approx^T) @ Q * sm_scale
     """
     _BF16_FIXED_GAUGE: tl.constexpr = 4.055517269
     _RCP_LN2: tl.constexpr = 1.4426950408889634
@@ -223,6 +226,7 @@ def _bwd_prefix_dv_residual_bshd(
 
     k = tl.load(K + ptrs)
     q = tl.load(Q + ptrs)
+    v = tl.load(V + ptrs)
     qk = tl.dot(k, tl.trans(q))
     keep = idx[:, None] <= idx[None, :]
     p_exact = tl.where(keep, tl.math.exp2(qk * qk_scale - _BF16_FIXED_GAUGE), 0.0)
@@ -231,15 +235,27 @@ def _bwd_prefix_dv_residual_bshd(
     P_exact = p_exact / l_exact[None, :]
 
     inv_l = tl.load(INV_L + hz * N_CTX + idx)
+    delta_approx = tl.load(DELTA + hz * N_CTX + idx)
     do = tl.load(DO + ptrs)
     do_scaled = tl.load(DO_SCALED + ptrs)
 
+    # 1) Exact dV residual on keys 0..31
     delta_p = (P_exact - p_h.to(tl.float32) * inv_l[None, :]).to(tl.bfloat16)
     do_res = (do.to(tl.float32) * inv_l[:, None] - do_scaled.to(tl.float32)).to(tl.bfloat16)
-    corr = tl.dot(delta_p, do) + tl.dot(p_h, do_res)
-
+    dv_corr = tl.dot(delta_p, do) + tl.dot(p_h, do_res)
     dv_orig = tl.load(DV + ptrs).to(tl.float32)
-    tl.store(DV + ptrs, (dv_orig + corr).to(tl.bfloat16))
+    tl.store(DV + ptrs, (dv_orig + dv_corr).to(tl.bfloat16))
+
+    # 2) Exact dK residual on keys 0..31 (zero extra kernel launch, reuses Q/K/DO/P_exact!)
+    dp_exact = tl.dot(v, tl.trans(do))
+    D_exact = tl.sum(P_exact * dp_exact, axis=0)
+    ds_exact = P_exact * (dp_exact - D_exact[None, :])
+    dp_approx = tl.dot(v, tl.trans(do_scaled))
+    ds_approx = (p_h.to(tl.float32) * (dp_approx - delta_approx[None, :])).to(tl.bfloat16)
+    ds_res = (ds_exact - ds_approx.to(tl.float32)).to(tl.bfloat16)
+    dk_corr = tl.dot(ds_res, q) * sm_scale
+    dk_orig = tl.load(DK + ptrs).to(tl.float32)
+    tl.store(DK + ptrs, (dk_orig + dk_corr).to(tl.bfloat16))
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +426,7 @@ def _bwd_compute_loop_2cta(
             if CAUSAL and mask_stage == 0:
                 col_limit_left = (offs_n - curr_m)[:, None]
                 if kv_pair == 0:
-                    # Exact prefix exp2 with R2P bitmask (zero live 2D mask tensor!)
+                    # Exact prefix exp2 on kv_pair==0 (rows 0..255, matches forward start_m==0!)
                     sT = _apply_causal_mask_neg_inf_left(qkT * qk_scale - _BF16_FIXED_GAUGE, col_limit_left, 128)
                     p_h = tl.math.exp2(sT).to(tl.bfloat16)
                 else:
@@ -1343,7 +1359,7 @@ def _select_bwd_config(B: int, H: int, N: int, causal: bool, sched_override: str
         return 1, 4, 2
 
 
-def flash_tlx_bwd(
+def prepare_flash_tlx_bwd(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
@@ -1354,8 +1370,8 @@ def flash_tlx_bwd(
     sm_scale: float | None = None,
     sched_override: str = "auto",
     epilogue_override: tuple[int, int] | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Unified 2-CTA TLX backward pass for [B, N, H, d] BSHD tensors."""
+):
+    """Pre-allocate outputs, scratch buffers, and all 10 TMA TensorDescriptors for prepared-launch benchmarking."""
     B, N, H, D = q.shape
     assert D == 128 and N % 512 == 0 and q.is_contiguous()
     scale = (1.0 / math.sqrt(D)) if sm_scale is None else sm_scale
@@ -1373,42 +1389,7 @@ def flash_tlx_bwd(
     do_scaled = torch.empty_like(do)
     delta = torch.empty((B, H, N), device=q.device, dtype=torch.float32)
 
-    # Zero dQ in preprocess ONLY if multiple clusters can reduce-add into the same rows
-    # (SCHED_MODE==0 owns whole heads serially, so kv_pair==0 overwrites every row directly!)
     zero_dq = sched_mode != 0
-    _bwd_preprocess_bshd[(N // 128, B * H)](
-        o,
-        do,
-        inv_l,
-        do_scaled,
-        delta,
-        dq,
-        N_CTX=N,
-        N_HEAD=H,
-        HEAD_DIM=128,
-        BLOCK_M=128,
-        ZERO_DQ=zero_dq,
-        CAUSAL_SKIP_PREFIX_ZERO=causal,
-        num_warps=4,
-    )
-    if causal:
-        # 1 CTA per head (64x64) -> 4x fewer FLOPs & 2x fewer CTAs than (2, B*H) 64x128 (~12 us vs 37 us!)
-        _bwd_prefix_delta_bshd[(1, B * H)](
-            q,
-            k,
-            v,
-            do_scaled,
-            delta,
-            scale,
-            N_CTX=N,
-            N_HEAD=H,
-            HEAD_DIM=128,
-            BLOCK_M=64,
-            BLOCK_N=64,
-            num_warps=4,
-        )
-
-    # View [B, N, H, D] as [B, H, N, D] (zero-copy transpose) for 4D/5D TMA descriptors
     qt = q.transpose(1, 2)
     kt = k.transpose(1, 2)
     vt = v.transpose(1, 2)
@@ -1451,50 +1432,205 @@ def flash_tlx_bwd(
         packed_c = triton.cdiv(work_clusters, waves)
         grid = (packed_c * 2,)
     else:
-        # Causal zigzag paired persistent
         pair_units = B * H * (num_kv_pairs // 2)
         full_c = min(max_clusters, pair_units)
         waves = triton.cdiv(pair_units, full_c)
         packed_c = triton.cdiv(pair_units, waves)
         grid = (packed_c * 2,)
 
-    _bwd_2cta_unified_kernel[grid](
-        desc_q,
-        desc_k,
-        desc_v,
-        scale,
-        desc_do,
-        desc_dq,
-        desc_dk,
-        desc_dv,
-        delta,
-        desc_kt,
-        desc_qt,
-        desc_dot,
-        H=H,
-        Z=B,
-        N_CTX=N,
-        CAUSAL=causal,
-        SCHED_MODE=sched_mode,
-        EPILOGUE_SUBTILE=epilogue_subtile,
-        DQ_STAGE_COUNT=dq_stage_count,
-        num_warps=8,
-        num_stages=1,
-        ctas_per_cga=(2, 1, 1),
-    )
-    if causal:
-        _bwd_prefix_dv_residual_bshd[(B * H,)](
-            q,
-            k,
+    pre_grid = (N // 128, B * H)
+    pdel_grid = (1, B * H)
+    dvres_grid = (B * H,)
+
+    def _launch():
+        _bwd_preprocess_bshd[pre_grid](
+            o,
             do,
-            do_scaled,
             inv_l,
-            dv,
-            scale,
+            do_scaled,
+            delta,
+            dq,
             N_CTX=N,
             N_HEAD=H,
             HEAD_DIM=128,
-            PREFIX_N=32,
+            BLOCK_M=128,
+            ZERO_DQ=zero_dq,
+            CAUSAL_SKIP_PREFIX_ZERO=causal,
             num_warps=4,
         )
+        if causal:
+            _bwd_prefix_delta_bshd[pdel_grid](
+                q,
+                k,
+                v,
+                do_scaled,
+                delta,
+                scale,
+                N_CTX=N,
+                N_HEAD=H,
+                HEAD_DIM=128,
+                BLOCK_M=64,
+                BLOCK_N=64,
+                num_warps=4,
+            )
+        _bwd_2cta_unified_kernel[grid](
+            desc_q,
+            desc_k,
+            desc_v,
+            scale,
+            desc_do,
+            desc_dq,
+            desc_dk,
+            desc_dv,
+            delta,
+            desc_kt,
+            desc_qt,
+            desc_dot,
+            H=H,
+            Z=B,
+            N_CTX=N,
+            CAUSAL=causal,
+            SCHED_MODE=sched_mode,
+            EPILOGUE_SUBTILE=epilogue_subtile,
+            DQ_STAGE_COUNT=dq_stage_count,
+            num_warps=8,
+            num_stages=1,
+            ctas_per_cga=(2, 1, 1),
+        )
+        if causal:
+            _bwd_prefix_dv_residual_bshd[dvres_grid](
+                q,
+                k,
+                v,
+                do,
+                do_scaled,
+                inv_l,
+                delta,
+                dv,
+                dk,
+                scale,
+                N_CTX=N,
+                N_HEAD=H,
+                HEAD_DIM=128,
+                PREFIX_N=32,
+                num_warps=4,
+            )
+
+    return _launch, dq, dk, dv
+
+
+def _exact_fp32_chunked_bwd_fallback(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    do: torch.Tensor,
+    causal: bool,
+    scale: float,
+    chunk: int = 512,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Self-contained exact TF32-disabled chunked FP32 backward fallback for out-of-gauge logits."""
+    prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    try:
+        B, N, H, D = q.shape
+        qf = q.transpose(1, 2).reshape(B * H, N, D).float()
+        kf = k.transpose(1, 2).reshape(B * H, N, D).float()
+        vf = v.transpose(1, 2).reshape(B * H, N, D).float()
+        dof = do.transpose(1, 2).reshape(B * H, N, D).float()
+
+        dq = torch.zeros_like(qf)
+        dk = torch.zeros_like(kf)
+        dv = torch.zeros_like(vf)
+        lse = torch.empty((B * H, N), device=q.device, dtype=torch.float32)
+
+        for qs in range(0, N, chunk):
+            qe = min(qs + chunk, N)
+            qb = qf[:, qs:qe, :]
+            m_i = torch.full((B * H, qe - qs), float("-inf"), device=q.device, dtype=torch.float32)
+            l_i = torch.zeros((B * H, qe - qs), device=q.device, dtype=torch.float32)
+            k_limit = qe if causal else N
+            q_idx = torch.arange(qs, qe, device=q.device)[:, None]
+            for ks in range(0, k_limit, chunk):
+                ke = min(ks + chunk, k_limit)
+                s = torch.bmm(qb, kf[:, ks:ke, :].transpose(1, 2)) * scale
+                if causal and ke > qs:
+                    s = s.masked_fill(torch.arange(ks, ke, device=q.device)[None, :] > q_idx, float("-inf"))
+                m_new = torch.maximum(m_i, s.max(dim=-1).values)
+                l_i = l_i * torch.exp(m_i - m_new) + torch.exp(s - m_new.unsqueeze(-1)).sum(dim=-1)
+                m_i = m_new
+            lse[:, qs:qe] = m_i + torch.log(l_i)
+
+        for qs in range(0, N, chunk):
+            qe = min(qs + chunk, N)
+            qb = qf[:, qs:qe, :]
+            dob = dof[:, qs:qe, :]
+            lseb = lse[:, qs:qe].unsqueeze(-1)
+            k_limit = qe if causal else N
+            q_idx = torch.arange(qs, qe, device=q.device)[:, None]
+            d_i = torch.zeros((B * H, qe - qs), device=q.device, dtype=torch.float32)
+            for ks in range(0, k_limit, chunk):
+                ke = min(ks + chunk, k_limit)
+                s = torch.bmm(qb, kf[:, ks:ke, :].transpose(1, 2)) * scale
+                if causal and ke > qs:
+                    s = s.masked_fill(torch.arange(ks, ke, device=q.device)[None, :] > q_idx, float("-inf"))
+                p = torch.exp(s - lseb)
+                dp = torch.bmm(dob, vf[:, ks:ke, :].transpose(1, 2))
+                d_i += (p * dp).sum(dim=-1)
+            for ks in range(0, k_limit, chunk):
+                ke = min(ks + chunk, k_limit)
+                kb = kf[:, ks:ke, :]
+                vb = vf[:, ks:ke, :]
+                s = torch.bmm(qb, kb.transpose(1, 2)) * scale
+                if causal and ke > qs:
+                    s = s.masked_fill(torch.arange(ks, ke, device=q.device)[None, :] > q_idx, float("-inf"))
+                p = torch.exp(s - lseb)
+                dv[:, ks:ke, :] += torch.bmm(p.transpose(1, 2), dob)
+                dp = torch.bmm(dob, vb.transpose(1, 2))
+                ds = p * (dp - d_i.unsqueeze(-1)) * scale
+                dq[:, qs:qe, :] += torch.bmm(ds, kb)
+                dk[:, ks:ke, :] += torch.bmm(ds.transpose(1, 2), qb)
+
+        return (
+            dq.reshape(B, H, N, D).transpose(1, 2).to(q.dtype).contiguous(),
+            dk.reshape(B, H, N, D).transpose(1, 2).to(k.dtype).contiguous(),
+            dv.reshape(B, H, N, D).transpose(1, 2).to(v.dtype).contiguous(),
+        )
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = prev_matmul_tf32
+        torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
+
+
+def flash_tlx_bwd(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    o: torch.Tensor,
+    do: torch.Tensor,
+    inv_l: torch.Tensor,
+    causal: bool = False,
+    sm_scale: float | None = None,
+    sched_override: str = "auto",
+    epilogue_override: tuple[int, int] | None = None,
+    safe_fallback: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Unified 2-CTA TLX backward pass for [B, N, H, d] BSHD tensors."""
+    if safe_fallback and float(inv_l.view(-1)[0].item()) < 0.0:
+        # Forward tripped out-of-gauge certificate -> exact chunked FP32 online-softmax backward fallback
+        scale = (1.0 / math.sqrt(q.shape[-1])) if sm_scale is None else sm_scale
+        return _exact_fp32_chunked_bwd_fallback(q, k, v, do, causal=causal, scale=scale)
+    launch, dq, dk, dv = prepare_flash_tlx_bwd(
+        q,
+        k,
+        v,
+        o,
+        do,
+        inv_l,
+        causal=causal,
+        sm_scale=sm_scale,
+        sched_override=sched_override,
+        epilogue_override=epilogue_override,
+    )
+    launch()
     return dq, dk, dv

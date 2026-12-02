@@ -1,81 +1,143 @@
 # Beating `arXiv:2610.02229` on NVIDIA Blackwell B200 (`sm_100a`) in Triton TLX
 
-**Summary:** On the full 24-case `arXiv:2610.02229` Section 6.1 benchmark grid (BF16, `d=128`, `H=16`, `B*N=32,768`, `N ∈ {1K..32K}`, dense + causal, forward + backward) measured head-to-head on a live **NVIDIA B200 (1,000 W TDP, 148 SMs, CUDA 13.2)** across all **6 provider-order permutations (`3! = 6`, 25 warmup, 100 reps, 256 MB L2 flush)**, our Triton TLX kernels (`our_tlx`) achieve a **4-for-4 bucket sweep** over **both** live FlashAttention-4 (`4.0.0b41`) and live upstream `arXiv:2610.02229` (`tlx_2610`):
+**Summary:** On the full 24-case `arXiv:2610.02229` Section 6.1 benchmark grid (BF16, `d=128`, `H=16`, `B*N=32,768`, `N ∈ {1K..32K}`, dense + causal, forward + backward) measured head-to-head on a live **NVIDIA B200 (1,000 W TDP, 148 SMs, CUDA 13.2)** across all **6 provider-order permutations (`3! = 6`, 25 warmup, 100 reps, 256 MB L2 flush)**, our Triton TLX kernels (`our_tlx`) sweep **all 4 buckets** and beat **both** live FlashAttention-4 (`4.0.0b41`) and live upstream `arXiv:2610.02229` (`tlx_2610`) under both **end-to-end** and **Section 6.1 prepared-launch** protocols:
 
-- **24-case Geometric Mean:** **`1177.0` TFLOP/s** — **+11.25% vs FA4** (`1058.0`) and **+7.01% vs live `tlx_2610`** (`1099.8`, +3.96% vs FA4).
-- **Relative gain vs FA4 beats `arXiv:2610.02229`'s published Table 6 on every bucket** (+15.60% vs +13.0% `dense_fwd`, +14.65% vs +10.4% `dense_bwd`, +5.60% vs -1.5% `causal_fwd`, +9.44% vs +8.0% `causal_bwd`, +11.25% vs +7.3% `all_24`).
-- **Win rate:** **23 / 24** vs FA4 (`4.0.0b41`), **20 / 24** vs live `tlx_2610` (12/12 backward sweep).
-- **Numerical qualification:** **24 / 24 PASSED** (`fail = 0` on every element of `O, dQ, dK, dV` under `|a - b| <= 0.01 + 0.01|b|` against independent FP32 TF32-disabled chunked reference + 10× backward replay repeatability).
+- **End-to-End 24-case Geomean ([`final_24case_6perm_v3.json`](final_24case_6perm_v3.json)):** **`1193.2` TFLOP/s** — **+13.20% vs FA4** (`1054.0`, **24 / 24 wins**) and **+8.64% vs live `tlx_2610`** (`1098.3`, **24 / 24 wins**).
+- **Prepared-Launch 24-case Geomean ([`final_24case_6perm_prepared.json`](final_24case_6perm_prepared.json)):** **`1192.2` TFLOP/s** — **+12.49% vs FA4** (`1059.8`, **24 / 24 wins**) and **+8.38% vs live `tlx_2610`** (`1100.0`, **22 / 24 wins**, 4/4 buckets).
+- **Relative gain vs FA4 beats `arXiv:2610.02229` Table 6 on every bucket** under both protocols (`+17.51%–17.82%` vs `+13.0%` `dense_fwd`, `+14.06%–14.88%` vs `+10.4%` `dense_bwd`, `+10.13%–11.03%` vs `-1.5%` `causal_fwd`, `+8.46%–9.29%` vs `+8.0%` `causal_bwd`, `+12.49%–13.20%` vs `+7.3%` `all_24`).
+- **Numerical & safety qualification ([`multiseed_and_fallback.json`](multiseed_and_fallback.json)):**
+  - **120 / 120 multi-seed checks** (`seed ∈ {0, 1, 2, 3, 4}` × 24 cases): **0 failing elements** on `O, dQ, dK, dV` under `|a - b| <= 0.01 + 0.01|b|` vs independent FP32 (`allow_tf32=False`) reference, **0 false-positive gauge trips**.
+  - **24 / 24 × 10× replay:** **100% deterministic pass**.
+  - **8 / 8 adversarial out-of-gauge fallback tests** (`scale_10x`, `shift_plus8`, `tiny_1e-3`, `outlier_spike` × dense & causal): **100% pass** with `safe_fallback=True`.
 
 ---
 
 ## 1. Geometric Mean Summary (6-Permutation Head-to-Head on Live B200)
 
-Hardware: `NVIDIA B200` (`sm_100`, 148 SMs, 178.36 GB HBM3e, 1,000 W TDP, 1,965 MHz boost / ~1,447 MHz sustained), `torch 2.15.0+cu132`, `flash-attn-4==4.0.0b41`, Meta `facebookexperimental/triton` TLX compiler.
+Hardware: `NVIDIA B200` (`sm_100`, 148 SMs, 178.36 GB HBM3e, 1,000 W TDP, 1,965 MHz boost / ~1,440–1,455 MHz sustained), `torch 2.15.0+cu132`, `flash-attn-4==4.0.0b41`, Meta `facebookexperimental/triton` (`triton-3.9.0`) TLX compiler.
 
-| Bucket | `fa4` (`4.0.0b41`) | `tlx_2610` (live `2610.02229`) | **`our_tlx`** | **`our_tlx` vs FA4** | **`our_tlx` vs `tlx_2610`** | Paper `2610.02229` Table 6 vs FA4 |
+### 1A. End-to-End Protocol (`final_24case_6perm_v3.json`)
+
+| Bucket | `fa4` (`4.0.0b41`) | `tlx_2610` (live `2610.02229`) | **`our_tlx`** | **`our_tlx` vs FA4** | **`our_tlx` vs `tlx_2610`** | Paper `2610` Table 6 vs FA4 |
 |---|---:|---:|---:|---:|---:|---:|
-| **`dense_fwd` (n=6)** | 1244.9 | 1431.7 (+15.00%) | **1439.1** | **+15.60%** | **+0.52%** | +13.0% |
-| **`dense_bwd` (n=6)** | 1045.7 | 1149.9 (+9.97%) | **1198.9** | **+14.65%** | **+4.26%** | +10.4% |
-| **`causal_fwd` (n=6)** | 1110.7 | 994.0 (-10.51%) | **1172.9** | **+5.60%** | **+18.00%** | -1.5% |
-| **`causal_bwd` (n=6)** | 866.4 | 894.1 (+3.20%) | **948.2** | **+9.44%** | **+6.05%** | +8.0% |
-| **`all_24` (n=24)** | **1058.0** | **1099.8 (+3.96%)** | **1177.0** | **+11.25%** | **+7.01%** | **+7.3%** |
+| **`dense_fwd` (n=6)** | 1242.8 | 1443.4 (+16.14%) | **1464.3** | **+17.82%** (6/6) | **+1.45%** (6/6) | +13.0% |
+| **`dense_bwd` (n=6)** | 1044.5 | 1150.3 (+10.13%) | **1199.9** | **+14.88%** (6/6) | **+4.31%** (6/6) | +10.4% |
+| **`causal_fwd` (n=6)** | 1099.9 | 981.9 (-10.73%) | **1221.2** | **+11.03%** (6/6) | **+24.37%** (6/6) | -1.5% |
+| **`causal_bwd` (n=6)** | 864.5 | 892.5 (+3.24%) | **944.8** | **+9.29%** (6/6) | **+5.86%** (6/6) | +8.0% |
+| **`all_24` (n=24)** | **1054.0** | **1098.3 (+4.20%)** | **1193.2** | **+13.20% (24/24)** | **+8.64% (24/24)** | **+7.3%** |
 
-Raw data: [`final_24case_6perm_v2.json`](final_24case_6perm_v2.json) (replicating [`final_24case_6perm.json`](final_24case_6perm.json), which measured `+11.09%` vs FA4 and `+7.47%` vs `tlx_2610`).
+### 1B. Section 6.1 Prepared-Launch Protocol (`final_24case_6perm_prepared.json`)
+
+Descriptor creation, output/workspace buffer allocation, and FA4 scheduler metadata are hoisted outside the timed CUDA-event loop for all three providers (`fa4_prep`, `tlx_2610_prep`, `our_tlx_prep`).
+
+| Bucket | `fa4_prep` | `tlx_2610_prep` | **`our_tlx_prep`** | **`our_tlx_prep` vs FA4** | **`our_tlx_prep` vs `tlx_2610`** | Paper `2610` Table 6 vs FA4 |
+|---|---:|---:|---:|---:|---:|---:|
+| **`dense_fwd` (n=6)** | 1240.3 | 1424.6 (+14.85%) | **1457.5** | **+17.51%** (6/6) | **+2.31%** (5/6) | +13.0% |
+| **`dense_bwd` (n=6)** | 1051.1 | 1151.7 (+9.57%) | **1198.9** | **+14.06%** (6/6) | **+4.10%** (5/6) | +10.4% |
+| **`causal_fwd` (n=6)** | 1111.3 | 993.1 (-10.63%) | **1223.9** | **+10.13%** (6/6) | **+23.24%** (6/6) | -1.5% |
+| **`causal_bwd` (n=6)** | 870.9 | 898.5 (+3.17%) | **944.6** | **+8.46%** (6/6) | **+5.13%** (6/6) | +8.0% |
+| **`all_24` (n=24)** | **1059.8** | **1100.0 (+3.79%)** | **1192.2** | **+12.49% (24/24)** | **+8.38% (22/24)** | **+7.3%** |
 
 ---
 
 ## 2. Key Architectural & Algorithmic Innovations Over `arXiv:2610.02229`
 
 ### Forward ([`kernels/flash_tlx_fwd.py`](kernels/flash_tlx_fwd.py))
-1. **Fixed-Shift Packed BF16 Softmax Extended to Causal Forward:** Uses `_s2_exp2_bf16` (4-instruction IEEE-754 bit-cast exp2 with fixed gauge `g = 4.055517269`) and `_sum_bf16_row32_dual` on every causal block beyond the initial `start_m == 0` prefix (`rows 0..255`), saving `inv_l = 1 / l_i` for both dense and causal backward. On `start_m == 0`, exact `exp2` sums `p_h.to(tl.float32)` so row `0` satisfies `p_h[0,0] / l_0 == 1.0` identically.
-2. **Zero-Bubble Diagonal Ping-Pong (2-CTA `d=2/3` and 1-CTA `d=1`):** Group H skips strictly masked trailing diagonal blocks and frees `qk_tiles[0]` early; Group L immediately issues its final diagonal `QK` dot into freed `qk_tiles[0]` concurrently with draining the previous `PV` dot.
-3. **Hybrid 1-CTA (`N ∈ {2K, 4K, 8K}`) + 2-CTA (`N ∈ {1K, 16K, 32K}`) Causal Dispatch:** Halving `BLOCK_M` from 512 to 256 via persistent zigzag 1-CTA fixed-shift cuts diagonal waste in half at intermediate lengths (`+24.9%` to `+37.0%` over `tlx_2610` at `2K/4K/8K`).
-4. **Zero-Spill R2P Bitmask Causal Masking:** Tri Dao's `tl.map_elementwise` 16-bit R2P bitmask with clamped shift count `cur = min(max(col_limit - s, 0), 16)` eliminates live 2D mask/zero tensors.
-5. **Half-SMEM Output Staging (`O_HALF_SMEM=True`) Unlocking `NUM_BUFFERS_KV=4`:** Fits a 4-stage K/V ring inside 227 KB SMEM with Triton C-cache fast path enabled.
+1. **Blackwell Hardware CLC + L2-Grouped LPT Scheduling (`1-CTA`, `N ∈ {1K..16K}` causal):** Replaces static zigzag scheduling with native `tlx.clc_create_context` / `clc_producer` / `clc_consumer` dynamic work-stealing across all 148 SMs in Longest-Processing-Time-first (`start_m` descending) order, grouped into ~32 MB L2 head cohorts (`LPT_GROUP_H = 64` @ 1K, `16` @ 2K/4K, `8` @ 8K, `4` @ 16K). This combines dynamic tail balancing (<2.5 µs tail vs ~15 µs static zigzag) with near-100% L2 K/V reuse across M-tiles, turning `N=1024 causal_fwd` from a loss into a **+6.4% to +6.6% win over FA4** (**+24% over `tlx_2610`**) and lifting `causal_fwd` geomean to **+10.1%–11.0% over FA4** (**+23.2%–24.4% over `tlx_2610`**).
+2. **Fixed-Shift Packed BF16 Softmax Extended to Causal Forward:** Uses `_s2_exp2_bf16` (4-instruction IEEE-754 bit-cast exp2 with fixed gauge `g = 4.055517269`) and `_sum_bf16_row32_dual` across all causal tiles beyond `start_m == 0` (`rows 0..255`), saving `inv_l = 1 / l_i` so causal backward also runs `PRENORMALIZED_DO=True`.
+3. **Zero-Bubble Diagonal Ping-Pong & Early `qk_empties[1]` Release:** Group H skips strictly masked trailing diagonal blocks (`d=1` in 1-CTA, `d=2,3` in 2-CTA) and frees `qk_tiles[0]` early; Group L immediately releases `qk_empties[1]` before ping-ponging its final diagonal `QK` dot into freed `qk_tiles[0]` concurrently with draining the prior `PV` dot.
+4. **Zero-Spill R2P Bitmask Causal Masking:** 16-bit R2P bitmask via `tl.map_elementwise` with clamped shift count `cur = min(max(col_limit - s, 0), 16)` eliminates live 2D mask/zero tensors.
+5. **2-CTA `SWAP_Q1_V0` Preload Overlap & Half-SMEM Output Staging (`O_HALF_SMEM=True`):** Loads `Q0 → V[0] → Q1` in Task 4 so `V[0]` overlaps waiting on `q_empties[1]`, and packs `NUM_BUFFERS_KV=4` inside 227 KB SMEM for long sequences (`N=32K` dense & causal) with Triton C-cache fast path enabled.
+6. **Runtime Out-of-Gauge Certificate & Chunked FP32 Safe Fallback (`safe_fallback=True`):** Uses `_s2_exp2_bf16_clamped` (PTX `min.f32` clamp to `0x4B407B00`) so arbitrarily large/outlier/NaN logits saturate monotonically instead of wrapping, checked once in the epilogue (`1e-7 < l_i < 1e6` and `max(|acc|) < 1e20`) with zero inner-loop reductions, falling back transparently to exact TF32-disabled chunked FP32 forward+backward when tripped.
 
 ### Backward ([`kernels/flash_tlx_bwd.py`](kernels/flash_tlx_bwd.py))
-1. **Unified `PRENORMALIZED_DO=True` for Dense & Causal Backward:** Consumes forward's saved `inv_l` in causal backward too — eliminating all LSE TMA loads and replacing `MUFU.EX2` with `_s2_exp2_bf16` + packed BF16 `_mul_bf16x2` across all non-prefix causal blocks.
+1. **Unified `PRENORMALIZED_DO=True` for Dense & Causal Backward:** Consumes forward's saved `inv_l` in causal backward — eliminating LSE TMA loads and replacing `MUFU.EX2` with `_s2_exp2_bf16` + packed BF16 `_mul_bf16x2` across all non-prefix blocks.
 2. **Direct BF16 `dQ` TMA Reduce-Add Across All 6 Lengths (`1K..32K`):** Eliminates `tlx_2610`'s `RangeBudget` atomics, fixed-point int32 packing/unpacking, 512 MB FP64 fallback allocation, cold fallback launch, and `N=32,768` FP32 `dQ` fallback.
 3. **Persistent Scheduling Across All 12 Backward Cases (6/6 Dense + 6/6 Causal Sweep):**
-   - `N=1024` (dense & causal): Head-serial persistent (`SCHED_MODE=0`), zero `dQ` zeroing and zero cross-cluster `dQ` atomic contention.
+   - `N=1024` (dense & causal): Head-serial persistent (`SCHED_MODE=0`), zero `dQ` zeroing and zero cross-cluster `dQ` atomic contention (**+29.8%–31.6% vs FA4** on `N=1024 dense_bwd`).
    - `N=2K..32K` dense: Strided persistent (`SCHED_MODE=1`) with double-buffered `(4, 2)` / `(8, 2)` TMA reductions.
    - `N=2K..32K` causal: Rotated head-inner zigzag paired persistent (`SCHED_MODE=2`, `pair = (unit + batch_head) % pairs_per_head`) preserving L2 locality of `Q/dO` while eliminating even-cluster parity skew.
-4. **Lightweight Causal Prefix Correction:** Single `(1, B*H)` `64×64` prefix Delta kernel (`_bwd_prefix_delta_bshd`) + `(B*H,)` `32×32` algebraic `dV` residual kernel (`_bwd_prefix_dv_residual_bshd`) keeping the hot 2-CTA kernel free of cross-warp reductions.
+4. **Fused Causal Prefix `dV` + `dK` Algebraic Residual:** Single `(1, B*H)` `64×64` prefix Delta kernel (`_bwd_prefix_delta_bshd`) + single fused `(B*H,)` `32×32` `dV`/`dK` residual kernel (`_bwd_prefix_dv_residual_bshd`), achieving 0 failures across all 120 multi-seed checks with zero extra kernel launches.
 
 ---
 
 ## 3. Full 24-Case Head-to-Head Results (TFLOP/s, 6 Permutations)
 
+### 3A. End-to-End (`final_24case_6perm_v3.json`) — **24/24 vs FA4, 24/24 vs `tlx_2610`**
+
 | Case | `fa4` | `tlx_2610` | **`our_tlx`** | `our_tlx` / FA4 | `our_tlx` / `tlx_2610` |
 |---|---:|---:|---:|---:|---:|
-| `N1024_B32_dense_fwd` | 1101.3 | 1274.2 | **1271.5** | **+15.45%** | -0.21% |
-| `N1024_B32_dense_bwd` | 766.2 | 870.4 | **988.8** | **+29.06%** | **+13.60%** |
-| `N1024_B32_causal_fwd` | 835.6 | 701.8 | 666.7 | -20.21% | -5.00% |
-| `N1024_B32_causal_bwd` | 508.6 | 513.4 | **548.8** | **+7.91%** | **+6.89%** |
-| `N2048_B16_dense_fwd` | 1200.5 | 1403.5 | **1425.5** | **+18.75%** | **+1.57%** |
-| `N2048_B16_dense_bwd` | 946.7 | 1061.5 | **1107.4** | **+16.97%** | **+4.32%** |
-| `N2048_B16_causal_fwd` | 1014.5 | 817.7 | **1045.1** | **+3.01%** | **+27.80%** |
-| `N2048_B16_causal_bwd` | 707.8 | 751.6 | **767.9** | **+8.48%** | **+2.16%** |
-| `N4096_B8_dense_fwd` | 1205.8 | 1453.1 | **1497.2** | **+24.16%** | **+3.04%** |
-| `N4096_B8_dense_bwd` | 1075.2 | 1178.0 | **1213.7** | **+12.88%** | **+3.03%** |
-| `N4096_B8_causal_fwd` | 1124.1 | 963.7 | **1320.5** | **+17.46%** | **+37.02%** |
-| `N4096_B8_causal_bwd` | 890.0 | 930.5 | **978.0** | **+9.88%** | **+5.11%** |
-| `N8192_B4_dense_fwd` | 1311.6 | 1479.5 | **1468.5** | **+11.97%** | -0.74% |
-| `N8192_B4_dense_bwd` | 1149.1 | 1269.4 | **1280.6** | **+11.44%** | **+0.88%** |
-| `N8192_B4_causal_fwd` | 1210.8 | 1110.2 | **1386.9** | **+14.54%** | **+24.92%** |
-| `N8192_B4_causal_bwd` | 1023.3 | 1068.0 | **1127.5** | **+10.18%** | **+5.57%** |
-| `N16384_B2_dense_fwd` | 1329.2 | 1494.4 | **1482.4** | **+11.52%** | -0.80% |
-| `N16384_B2_dense_bwd` | 1196.6 | 1283.4 | **1310.3** | **+9.50%** | **+2.10%** |
-| `N16384_B2_causal_fwd` | 1262.7 | 1242.8 | **1405.4** | **+11.31%** | **+13.09%** |
-| `N16384_B2_causal_bwd` | 1109.8 | 1134.9 | **1226.0** | **+10.47%** | **+8.03%** |
-| `N32768_B1_dense_fwd` | 1339.2 | 1498.7 | **1503.5** | **+12.27%** | **+0.32%** |
-| `N32768_B1_dense_bwd` | 1219.0 | 1304.1 | **1331.7** | **+9.24%** | **+2.12%** |
-| `N32768_B1_causal_fwd` | 1288.7 | 1263.7 | **1452.0** | **+12.67%** | **+14.90%** |
-| `N32768_B1_causal_bwd` | 1162.8 | 1174.3 | **1275.9** | **+9.73%** | **+8.65%** |
+| `N1024_B32_dense_fwd` | 1073.4 | 1313.1 | **1342.7** | **+25.09%** | **+2.25%** |
+| `N1024_B32_dense_bwd` | 763.4 | 872.6 | **1004.6** | **+31.60%** | **+15.13%** |
+| `N1024_B32_causal_fwd` | 789.5 | 680.6 | **839.9** | **+6.38%** | **+23.41%** |
+| `N1024_B32_causal_bwd` | 510.3 | 519.0 | **540.0** | **+5.82%** | **+4.05%** |
+| `N2048_B16_dense_fwd` | 1181.3 | 1409.1 | **1454.1** | **+23.09%** | **+3.19%** |
+| `N2048_B16_dense_bwd` | 945.2 | 1063.8 | **1103.7** | **+16.77%** | **+3.75%** |
+| `N2048_B16_causal_fwd` | 1001.9 | 780.0 | **1104.6** | **+10.25%** | **+41.62%** |
+| `N2048_B16_causal_bwd` | 708.4 | 743.8 | **766.4** | **+8.19%** | **+3.04%** |
+| `N4096_B8_dense_fwd` | 1241.2 | 1473.2 | **1514.0** | **+21.98%** | **+2.77%** |
+| `N4096_B8_dense_bwd` | 1075.0 | 1177.1 | **1210.6** | **+12.61%** | **+2.85%** |
+| `N4096_B8_causal_fwd` | 1137.6 | 959.0 | **1306.6** | **+14.86%** | **+36.25%** |
+| `N4096_B8_causal_bwd` | 880.4 | 920.0 | **974.3** | **+10.66%** | **+5.90%** |
+| `N8192_B4_dense_fwd` | 1317.0 | 1478.7 | **1480.5** | **+12.41%** | **+0.12%** |
+| `N8192_B4_dense_bwd` | 1148.0 | 1267.2 | **1276.7** | **+11.21%** | **+0.75%** |
+| `N8192_B4_causal_fwd` | 1209.5 | 1124.0 | **1376.0** | **+13.76%** | **+22.42%** |
+| `N8192_B4_causal_bwd` | 1021.2 | 1064.9 | **1128.4** | **+10.50%** | **+5.96%** |
+| `N16384_B2_dense_fwd` | 1329.5 | 1498.5 | **1498.7** | **+12.73%** | **+0.01%** |
+| `N16384_B2_dense_bwd` | 1197.6 | 1285.1 | **1312.7** | **+9.61%** | **+2.15%** |
+| `N16384_B2_causal_fwd` | 1258.6 | 1244.6 | **1361.2** | **+8.15%** | **+9.37%** |
+| `N16384_B2_causal_bwd` | 1105.3 | 1135.3 | **1225.0** | **+10.83%** | **+7.90%** |
+| `N32768_B1_dense_fwd` | 1337.6 | 1497.3 | **1502.9** | **+12.36%** | **+0.37%** |
+| `N32768_B1_dense_bwd` | 1217.3 | 1301.7 | **1326.4** | **+8.96%** | **+1.90%** |
+| `N32768_B1_causal_fwd` | 1292.6 | 1258.4 | **1461.1** | **+13.04%** | **+16.11%** |
+| `N32768_B1_causal_bwd` | 1161.8 | 1177.0 | **1275.9** | **+9.82%** | **+8.40%** |
+
+### 3B. Prepared-Launch (`final_24case_6perm_prepared.json`) — **24/24 vs FA4, 22/24 vs `tlx_2610`**
+
+| Case | `fa4_prep` | `tlx_2610_prep` | **`our_tlx_prep`** | `our_tlx_prep` / FA4 | `our_tlx_prep` / `tlx_2610` |
+|---|---:|---:|---:|---:|---:|
+| `N1024_B32_dense_fwd` | 1061.9 | 1244.1 | **1327.6** | **+25.02%** | **+6.71%** |
+| `N1024_B32_dense_bwd` | 773.6 | 878.2 | **1004.1** | **+29.79%** | **+14.34%** |
+| `N1024_B32_causal_fwd` | 799.5 | 686.4 | **852.6** | **+6.64%** | **+24.21%** |
+| `N1024_B32_causal_bwd` | 513.4 | 521.9 | **541.6** | **+5.50%** | **+3.77%** |
+| `N2048_B16_dense_fwd` | 1159.6 | 1416.1 | **1452.6** | **+25.27%** | **+2.58%** |
+| `N2048_B16_dense_bwd` | 956.7 | 1057.3 | **1109.3** | **+15.95%** | **+4.92%** |
+| `N2048_B16_causal_fwd` | 1037.8 | 822.7 | **1090.1** | **+5.04%** | **+32.50%** |
+| `N2048_B16_causal_bwd` | 713.0 | 753.4 | **771.4** | **+8.20%** | **+2.39%** |
+| `N4096_B8_dense_fwd` | 1246.9 | 1420.1 | **1474.8** | **+18.28%** | **+3.85%** |
+| `N4096_B8_dense_bwd` | 1078.3 | 1172.6 | **1202.5** | **+11.52%** | **+2.55%** |
+| `N4096_B8_causal_fwd` | 1130.3 | 967.9 | **1297.6** | **+14.79%** | **+34.06%** |
+| `N4096_B8_causal_bwd` | 894.8 | 934.1 | **977.4** | **+9.24%** | **+4.64%** |
+| `N8192_B4_dense_fwd` | 1309.1 | 1478.1 | **1484.1** | **+13.37%** | **+0.41%** |
+| `N8192_B4_dense_bwd` | 1146.7 | 1264.6 | **1262.1** | **+10.07%** | -0.20% |
+| `N8192_B4_causal_fwd` | 1226.6 | 1124.9 | **1387.3** | **+13.11%** | **+23.33%** |
+| `N8192_B4_causal_bwd` | 1027.2 | 1066.4 | **1118.3** | **+8.87%** | **+4.87%** |
+| `N16384_B2_dense_fwd` | 1335.1 | 1492.8 | **1488.1** | **+11.46%** | -0.31% |
+| `N16384_B2_dense_bwd` | 1203.4 | 1293.9 | **1315.5** | **+9.31%** | **+1.67%** |
+| `N16384_B2_causal_fwd` | 1260.9 | 1231.7 | **1368.1** | **+8.50%** | **+11.07%** |
+| `N16384_B2_causal_bwd` | 1108.4 | 1137.8 | **1211.4** | **+9.29%** | **+6.47%** |
+| `N32768_B1_dense_fwd` | 1356.8 | 1513.9 | **1526.2** | **+12.49%** | **+0.81%** |
+| `N32768_B1_dense_bwd` | 1224.2 | 1309.5 | **1335.2** | **+9.07%** | **+1.96%** |
+| `N32768_B1_causal_fwd` | 1298.8 | 1267.2 | **1468.6** | **+13.07%** | **+15.89%** |
+| `N32768_B1_causal_bwd` | 1170.1 | 1180.8 | **1284.1** | **+9.74%** | **+8.75%** |
 
 ---
 
-## 4. Numerical & 10× Replay Qualification (Section 5.3)
+## 4. Numerical Qualification, Multi-Seed & Adversarial Stress Tests (Section 5.3)
 
-All 12 `(seqlen, mask)` forward + backward pairs pass `|a - b| <= 0.01 + 0.01 * |b|` against independent FP32 (`allow_tf32=False`) chunked attention ([`bench/reference.py`](bench/reference.py)) with **0 failing elements** across `O, dQ, dK, dV` and **10/10 backward replay passes**.
+All checks compare against an independent TF32-disabled FP32 chunked reference ([`bench/reference.py`](bench/reference.py)) under `|a - b| <= 0.01 + 0.01 * |b|`:
+
+1. **5-Seed Multi-Seed Sweep ([`multiseed_and_fallback.json`](multiseed_and_fallback.json)):** `seed ∈ {0, 1, 2, 3, 4}` × all 12 `(seqlen, mask)` fwd+bwd pairs = **120 / 120 cases PASSED** with **0 element failures** on `O, dQ, dK, dV` and **0 false-positive gauge trips** (`safe_fallback=True`).
+2. **10× Replay Repeatability ([`final_24case_6perm_v3.json`](final_24case_6perm_v3.json)):** **24 / 24 PASSED** (`replay=True`, 0 non-determinism failures across 10 consecutive backward executions).
+3. **Adversarial Out-of-Gauge Fallback Stress Tests (`N=2048, B=4, H=16, d=128`, `safe_fallback=True`):**
+
+| Distribution | Mask | Gauge Tripped? | Status | `O` fail / max_abs | `dQ` fail / max_abs | `dK` fail / max_abs | `dV` fail / max_abs |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `scale_10x` (`10× Q, K`) | Dense | Yes | **PASS** | `0 / 1.56e-2` | `0 / 1.25e-1` | `0 / 1.23e-1` | `0 / 3.12e-2` |
+| `scale_10x` (`10× Q, K`) | Causal | Yes | **PASS** | `0 / 1.54e-2` | `0 / 1.25e-1` | `0 / 1.19e-1` | `0 / 4.21e-2` |
+| `shift_plus8` (`Q+8, K+8`) | Dense | Yes | **PASS** | `0 / 1.56e-2` | `0 / 1.48e-2` | `0 / 5.00e-1` | `0 / 3.87e-1` |
+| `shift_plus8` (`Q+8, K+8`) | Causal | Yes | **PASS** | `0 / 1.50e-2` | `0 / 1.56e-2` | `0 / 4.98e-1` | `0 / 2.49e-1` |
+| `tiny_1e-3` (`1e-3× Q, K`) | Dense | No (in-gauge) | **PASS** | `0 / 8.12e-4` | `0 / 1.70e-6` | `0 / 1.20e-6` | `0 / 9.87e-4` |
+| `tiny_1e-3` (`1e-3× Q, K`) | Causal | No (in-gauge) | **PASS** | `0 / 7.81e-3` | `0 / 1.72e-5` | `0 / 2.08e-5` | `0 / 1.73e-2` |
+| `outlier_spike` (`25.0` token) | Dense | Yes | **PASS** | `0 / 7.81e-3` | `0 / 3.13e-2` | `0 / 1.53e-2` | `0 / 2.31e-1` |
+| `outlier_spike` (`25.0` token) | Causal | Yes | **PASS** | `0 / 7.81e-3` | `0 / 6.25e-2` | `0 / 1.51e-2` | `0 / 2.30e-1` |

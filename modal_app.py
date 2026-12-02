@@ -335,9 +335,10 @@ def remote_profile() -> dict:
                 ),
                 15, 40, l2_buf,
             )
+            dk = torch.empty_like(k)
             ms_dvres = time_fn_cuda_events(
                 lambda: _bwd_prefix_dv_residual_bshd[(B * HEADS,)](
-                    q, k, do, do_scaled, inv_l, dv, scale,
+                    q, k, v, do, do_scaled, inv_l, delta, dv, dk, scale,
                     N_CTX=N, N_HEAD=HEADS, HEAD_DIM=128, PREFIX_N=32, num_warps=4,
                 ),
                 15, 40, l2_buf,
@@ -386,6 +387,201 @@ def remote_profile() -> dict:
 
 
 @app.function(image=image, gpu="B200", timeout=1800)
+def remote_verify_multiseed_and_fallback(
+    seeds: list[int] | None = None,
+) -> dict:
+    """Verify multi-seed Gaussian accuracy across all 24 cases + adversarial gauge fallback + N=1024 causal_fwd diag."""
+    sys.path.insert(0, "/root/project")
+    import inspect
+    import torch
+    from bench.harness import (
+        SEQLENS_AND_BATCHES,
+        make_fa4_prepared_provider,
+        make_fa4_provider,
+        make_our_tlx_prepared_provider,
+        make_our_tlx_provider,
+        make_tlx2610_prepared_provider,
+        make_tlx2610_provider,
+        time_fn_cuda_events,
+    )
+    from bench.reference import chunked_fp32_attention_fwd_bwd, compute_error_stats, make_inputs
+    from bench.targets_2610 import HEADS, HEADDIM, attention_flops
+    from kernels.flash_tlx_bwd import flash_tlx_bwd
+    from kernels.flash_tlx_fwd import flash_tlx_fwd
+
+    seeds = seeds or [0, 1, 2, 3, 4]
+    report: dict = {"multiseed": {}, "adversarial": {}, "diag_1k": {}}
+
+    print(f"=== 1. MULTI-SEED VERIFICATION ({len(seeds)} seeds x 12 fwd+bwd pairs = {len(seeds)*24} cases) ===")
+    total_fail_cases = 0
+    for seqlen, batch in SEQLENS_AND_BATCHES:
+        for seed in seeds:
+            q, k, v, do = make_inputs(batch, seqlen, HEADS, HEADDIM, seed=seed, device="cuda")
+            for causal in (False, True):
+                mask_name = "causal" if causal else "dense"
+                key = f"N{seqlen}_B{batch}_{mask_name}_s{seed}"
+                ref_o, ref_dq, ref_dk, ref_dv = chunked_fp32_attention_fwd_bwd(q, k, v, do, causal=causal)
+                # Run with safe_fallback=True to confirm BOTH 0 false-positive gauge trips AND 0 element fails!
+                o, inv_l = flash_tlx_fwd(q, k, v, causal=causal, safe_fallback=True)
+                tripped = float(inv_l.view(-1)[0].item()) < 0.0
+                dq, dk, dv = flash_tlx_bwd(q, k, v, o, do, inv_l, causal=causal, safe_fallback=True)
+                torch.cuda.synchronize()
+                tstats = {}
+                ok = not tripped
+                for tname, got, ref in (("O", o, ref_o), ("dQ", dq, ref_dq), ("dK", dk, ref_dk), ("dV", dv, ref_dv)):
+                    st = compute_error_stats(got, ref)
+                    tstats[tname] = {"max_abs": st.max_abs, "rel_l2": st.rel_l2, "num_fail": st.num_fail}
+                    if not st.passed:
+                        ok = False
+                if not ok:
+                    total_fail_cases += 1
+                    print(
+                        f"FAIL {key:24s} tripped={tripped} | "
+                        + " ".join(f"{t}:{tstats[t]['num_fail']}/{tstats[t]['max_abs']:.2e}" for t in ("O", "dQ", "dK", "dV"))
+                    )
+                report["multiseed"][key] = {"passed": ok, "tripped_fallback": tripped, **tstats}
+            del q, k, v, do
+            torch.cuda.empty_cache()
+        print(f"  N={seqlen:5d} (seeds {seeds}): all_passed={all(v['passed'] for k, v in report['multiseed'].items() if k.startswith(f'N{seqlen}_'))}")
+    print(f"MULTI-SEED TOTAL FAILURES: {total_fail_cases} / {len(seeds) * 12} fwd+bwd pairs")
+
+    print("\n=== 2. ADVERSARIAL OUT-OF-GAUGE FALLBACK STRESS TESTS ===")
+    N, B = 2048, 4
+    q0, k0, v0, do0 = make_inputs(B, N, HEADS, HEADDIM, seed=42, device="cuda")
+    adversarial_cases = {
+        "scale_10x": (q0 * 10.0, k0 * 10.0, v0, do0),
+        "shift_plus8": (q0 + 8.0, k0 + 8.0, v0, do0),
+        "tiny_1e-3": (q0 * 1e-3, k0 * 1e-3, v0, do0),
+        "outlier_spike": (q0.clone(), k0.clone(), v0, do0),
+    }
+    adversarial_cases["outlier_spike"][0][:, 500, 0, :] = 25.0
+    adversarial_cases["outlier_spike"][1][:, 100, 0, :] = 25.0
+    for cname, (qa, ka, va, doa) in adversarial_cases.items():
+        for causal in (False, True):
+            key = f"{cname}_{'causal' if causal else 'dense'}"
+            ref_o, ref_dq, ref_dk, ref_dv = chunked_fp32_attention_fwd_bwd(qa, ka, va, doa, causal=causal)
+            o, inv_l = flash_tlx_fwd(qa, ka, va, causal=causal, safe_fallback=True)
+            tripped = float(inv_l.view(-1)[0].item()) < 0.0
+            dq, dk, dv = flash_tlx_bwd(qa, ka, va, o, doa, inv_l, causal=causal, safe_fallback=True)
+            torch.cuda.synchronize()
+            stats = {t: compute_error_stats(g, r) for t, g, r in (("O", o, ref_o), ("dQ", dq, ref_dq), ("dK", dk, ref_dk), ("dV", dv, ref_dv))}
+            passed = all(s.passed for s in stats.values())
+            print(
+                f"  {key:24s} | tripped={str(tripped):5s} | PASS={passed} | "
+                + " ".join(f"{t}:{stats[t].num_fail}/{stats[t].max_abs:.2e}" for t in ("O", "dQ", "dK", "dV"))
+            )
+            report["adversarial"][key] = {"tripped": tripped, "passed": passed}
+    del q0, k0, v0, do0, adversarial_cases
+    torch.cuda.empty_cache()
+    report["summary"] = {
+        "multiseed_total_pairs": len(seeds) * 12,
+        "multiseed_failed_pairs": total_fail_cases,
+        "multiseed_all_passed": total_fail_cases == 0,
+        "adversarial_total": len(report["adversarial"]),
+        "adversarial_passed": sum(1 for v in report["adversarial"].values() if v["passed"]),
+        "adversarial_all_passed": all(v["passed"] for v in report["adversarial"].values()),
+    }
+    print("\nSUMMARY:", report["summary"])
+    return report
+
+
+@app.function(image=image, gpu="B200", timeout=1800)
+def remote_diagnose_step2_3() -> dict:
+    """Benchmark Blackwell Hardware CLC + LPT 1-CTA causal forward vs FA4 at N=1024, 2048, 4096!"""
+    sys.path.insert(0, "/root/project")
+    import math
+    import torch
+    from triton.tools.tensor_descriptor import TensorDescriptor
+    from bench.harness import make_fa4_prepared_provider, time_fn_cuda_events
+    from bench.reference import chunked_fp32_attention_fwd_bwd, compute_error_stats, make_inputs
+    from bench.targets_2610 import HEADS, HEADDIM, attention_flops
+    from kernels.flash_tlx_bwd import flash_tlx_bwd
+    from kernels.flash_tlx_fwd import _ensure_allocator, _fwd_1cta_causal_persistent_kernel
+
+    _ensure_allocator()
+    l2_buf = torch.empty(64 * 1024 * 1024, dtype=torch.int32, device="cuda")
+
+    print("=== 1. VERIFY 1CTA HARDWARE CLC + LPT ACCURACY (N=1024 seed=0 & seed=2) ===")
+    for seed in (0, 2):
+        B, N, H = 32, 1024, HEADS
+        q, k, v, do = make_inputs(B, N, H, HEADDIM, seed=seed, device="cuda")
+        ref_o, ref_dq, ref_dk, ref_dv = chunked_fp32_attention_fwd_bwd(q, k, v, do, causal=True)
+        o = torch.empty_like(q)
+        inv_l = torch.empty((B, H, N), device="cuda", dtype=torch.float32)
+        scale = 1.0 / math.sqrt(128)
+        _fwd_1cta_causal_persistent_kernel[(B * H * (N // 256),)](
+            scale, inv_l,
+            TensorDescriptor(q, [B * N, H * 128], [H * 128, 1], [128, 128]),
+            TensorDescriptor(k, [B * N, H * 128], [H * 128, 1], [128, 128]),
+            TensorDescriptor(v, [B * N, H * 128], [H * 128, 1], [128, 128]),
+            TensorDescriptor(o, [B * N, H * 128], [H * 128, 1], [128, 64]),
+            inv_l, Z=B, H=H, N_CTX=N, HEAD_DIM=128, NUM_BUFFERS_KV=4,
+            LAYOUT_BSHD=True, DENSE_REGS=176, USE_DUAL_SUM=True, O_HALF_SMEM=True, CHECK_GAUGE=False,
+            OVERLAP_SO_SQ=False, NO_PREFIX_EX2=False, AUX_REGS=24, USE_CLC_LPT=True, LPT_GROUP_H=0, EXACT_H_ONLY=False,
+            num_stages=1, num_warps=4,
+        )
+        dq, dk, dv = flash_tlx_bwd(q, k, v, o, do, inv_l, causal=True)
+        torch.cuda.synchronize()
+        st = {t: compute_error_stats(g, r) for t, g, r in (("O", o, ref_o), ("dQ", dq, ref_dq), ("dK", dk, ref_dk), ("dV", dv, ref_dv))}
+        print(
+            f"  N=1024 s{seed} 1cta_clc_lpt | PASS={all(s.passed for s in st.values())} | "
+            + " ".join(f"{t}:{st[t].num_fail}/{st[t].max_abs:.2e}" for t in ("O", "dQ", "dK", "dV"))
+        )
+        del q, k, v, do, o, inv_l, dq, dk, dv
+        torch.cuda.empty_cache()
+
+    print("\n=== 2. HARDWARE CLC + LPT 1-CTA BENCHMARK vs FA4 (N=1024, 2048, 4096 CAUSAL FWD) ===")
+    for N, B in [(1024, 32), (2048, 16), (4096, 8)]:
+        H = HEADS
+        q, k, v, _ = make_inputs(B, N, H, HEADDIM, seed=0, device="cuda")
+        o = torch.empty_like(q)
+        inv_l = torch.empty((B, H, N), device="cuda", dtype=torch.float32)
+        scale = 1.0 / math.sqrt(128)
+        flops = attention_flops(B, N, H, HEADDIM, True, "fwd")
+
+        fa4_fn = make_fa4_prepared_provider()["prepare_fwd"](q, k, v, True)
+        ms_fa4 = time_fn_cuda_events(fa4_fn, warmup=25, rep=100, l2_flush_buf=l2_buf)
+        print(f"\n  --- N={N}, B={B} (FA4_prep = {(flops/(ms_fa4*1e-3))/1e12:.1f} TFLOP/s, {ms_fa4*1e3:.1f} us) ---")
+
+        desc_q = TensorDescriptor(q, [B * N, H * 128], [H * 128, 1], [128, 128])
+        desc_k = TensorDescriptor(k, [B * N, H * 128], [H * 128, 1], [128, 128])
+        desc_v = TensorDescriptor(v, [B * N, H * 128], [H * 128, 1], [128, 128])
+        desc_o_half = TensorDescriptor(o, [B * N, H * 128], [H * 128, 1], [128, 64])
+        desc_o_full = TensorDescriptor(o, [B * N, H * 128], [H * 128, 1], [128, 128])
+        num_tiles = B * H * (N // 256)
+
+        configs = [
+            ("clc_kv4_fullEx2", 4, True, False, False, 0, 176, 24),
+            ("clc_kv4_grp16_fullEx2", 4, True, False, False, 16, 176, 24),
+            ("clc_kv4_grp64_fullEx2", 4, True, False, False, 64, 176, 24),
+            ("clc_kv4_exactH", 4, True, False, True, 0, 176, 24),
+            ("clc_kv4_noEx2", 4, True, True, False, 0, 176, 24),
+            ("clc_kv4_grp64_noEx2", 4, True, True, False, 64, 176, 24),
+            ("clc_kv3_ofull_fullEx2", 3, False, False, False, 0, 176, 24),
+            ("clc_kv3_ofull_noEx2", 3, False, True, False, 0, 176, 24),
+        ]
+        if N > 1024:
+            configs = configs[:4]
+        for label, nb, oh, np_ex2, ex_h, grph, dregs, aregs in configs:
+            do_desc = desc_o_half if oh else desc_o_full
+            fn = lambda nb=nb, oh=oh, np_ex2=np_ex2, ex_h=ex_h, grph=grph, dregs=dregs, aregs=aregs, do_desc=do_desc: _fwd_1cta_causal_persistent_kernel[(num_tiles,)](
+                scale, inv_l, desc_q, desc_k, desc_v, do_desc, inv_l,
+                Z=B, H=H, N_CTX=N, HEAD_DIM=128, NUM_BUFFERS_KV=nb,
+                LAYOUT_BSHD=True, DENSE_REGS=dregs, USE_DUAL_SUM=True, O_HALF_SMEM=oh, CHECK_GAUGE=False,
+                OVERLAP_SO_SQ=False, NO_PREFIX_EX2=np_ex2, AUX_REGS=aregs, USE_CLC_LPT=True,
+                LPT_GROUP_H=grph, EXACT_H_ONLY=ex_h,
+                num_stages=1, num_warps=4,
+            )
+            ms = time_fn_cuda_events(fn, warmup=25, rep=100, l2_flush_buf=l2_buf)
+            tf = (flops / (ms * 1e-3)) / 1e12
+            delta = (tf / ((flops / (ms_fa4 * 1e-3)) / 1e12) - 1.0) * 100.0
+            print(f"    {label:24s}: {tf:6.1f} TFLOP/s ({ms*1e3:6.1f} us)  [{delta:+5.2f}% vs FA4]")
+        del q, k, v, o, inv_l
+        torch.cuda.empty_cache()
+    return {"ok": True}
+
+
+@app.function(image=image, gpu="B200", timeout=1800)
 def remote_bench(
     provider_names: list[str],
     seqlens: list[int] | None = None,
@@ -398,17 +594,23 @@ def remote_bench(
     sys.path.insert(0, "/root/project")
     from bench.harness import (
         format_report,
+        make_fa4_prepared_provider,
         make_fa4_provider,
+        make_our_tlx_prepared_provider,
         make_our_tlx_provider,
         make_sdpa_provider,
+        make_tlx2610_prepared_provider,
         make_tlx2610_provider,
         run_24case_benchmark,
     )
 
     registry = {
         "fa4": make_fa4_provider,
+        "fa4_prep": make_fa4_prepared_provider,
         "tlx_2610": make_tlx2610_provider,
+        "tlx_2610_prep": make_tlx2610_prepared_provider,
         "our_tlx": lambda: make_our_tlx_provider("our_tlx", mode="auto", bwd_sched="auto"),
+        "our_tlx_prep": lambda: make_our_tlx_prepared_provider("our_tlx_prep", mode="auto", bwd_sched="auto"),
         "our_bwd_strided": lambda: make_our_tlx_provider("our_bwd_strided", mode="auto", bwd_sched="strided"),
         "our_bwd_nonpersist": lambda: make_our_tlx_provider("our_bwd_nonpersist", mode="auto", bwd_sched="nonpersist"),
         "our_2cta_kv4": lambda: make_our_tlx_provider("our_2cta_kv4", mode="2cta_kv4"),
@@ -450,6 +652,12 @@ def main(
             Path(out_json).write_text(json.dumps(res, indent=2))
     elif mode == "profile":
         remote_profile.remote()
+    elif mode == "verify_multiseed":
+        res = remote_verify_multiseed_and_fallback.remote()
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "diag_23":
+        remote_diagnose_step2_3.remote()
     elif mode == "dump_refs":
         refs = remote_dump_refs.remote()
         ref_out_dir = LOCAL_ROOT / "tlx_refs"
