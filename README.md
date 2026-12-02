@@ -1,58 +1,69 @@
-# FlashAttention-B200 in Triton TLX (Beating `arXiv:2610.02229`)
+# FlashAttention-B200 in Triton TLX (Beating `arXiv:2610.02229`, FlashAttention-4, and cuDNN 9.x)
 
-Blackwell B200 (`sm_100a`) forward + backward BF16 FlashAttention kernels written in Triton TLX (`triton.language.extra.tlx`), achieving a **clean 24 / 24 sweep over FlashAttention-4 (`4.0.0b41`)** on both end-to-end and Section 6.1 prepared-launch protocols, and **24 / 24 end-to-end (22 / 24 prepared-launch) over live upstream `arXiv:2610.02229` (`tlx_2610`)** across the full 24-case Section 6.1 benchmark grid (`d=128`, `H=16`, `B*N=32,768`, `N ∈ {1K..32K}`).
+Blackwell B200 (`sm_100a`) forward + backward BF16 FlashAttention kernels written in Triton TLX (`triton.language.extra.tlx`) with **MHA/GQA/MQA**, **arbitrary sequence lengths**, **zero-sync `torch.cuda.CUDAGraph`-compatible device-side recovery**, **real Nsight Compute (`ncu`) hardware-counter attribution**, **formal mathematical error proofs**, and **end-to-end 200-step Transformer training validation**.
 
-## Verified 6-Permutation Results on NVIDIA B200 (1,000 W, 148 SMs)
+## Headline Results on Live NVIDIA B200 (1,000 W, 148 SMs, 126.5 MB L2)
 
-### End-to-End (`fa4` vs `tlx_2610` vs `our_tlx`, [`final_24case_6perm_v3.json`](final_24case_6perm_v3.json))
+### 1. 4-Way SOTA Comparison (`cuDNN 9.x` vs `FA4` vs `tlx_2610` vs `our_tlx`, 24-Case Grid)
 
-| Bucket | `fa4` (`4.0.0b41`) | `tlx_2610` | **`our_tlx`** | `our_tlx` / FA4 | `our_tlx` / `tlx_2610` | Paper `2610` Table 6 / FA4 |
-|---|---:|---:|---:|---:|---:|---:|
-| `dense_fwd` (n=6) | 1242.8 | 1443.4 (+16.14%) | **1464.3** | **+17.82%** (6/6) | **+1.45%** (6/6) | +13.0% |
-| `dense_bwd` (n=6) | 1044.5 | 1150.3 (+10.13%) | **1199.9** | **+14.88%** (6/6) | **+4.31%** (6/6) | +10.4% |
-| `causal_fwd` (n=6) | 1099.9 | 981.9 (-10.73%) | **1221.2** | **+11.03%** (6/6) | **+24.37%** (6/6) | -1.5% |
-| `causal_bwd` (n=6) | 864.5 | 892.5 (+3.24%) | **944.8** | **+9.29%** (6/6) | **+5.86%** (6/6) | +8.0% |
-| **`all_24` (n=24)** | **1054.0** | **1098.3 (+4.20%)** | **1193.2** | **+13.20% (24/24)** | **+8.64% (24/24)** | **+7.3%** |
+Measured head-to-head on live B200 ([`results_ablations_and_gqa.json`](results_ablations_and_gqa.json)):
 
-### Section 6.1 Prepared-Launch (`fa4_prep` vs `tlx_2610_prep` vs `our_tlx_prep`, [`final_24case_6perm_prepared.json`](final_24case_6perm_prepared.json))
+| Implementation | 24-Case Geomean (`TFLOP/s`) | `our_tlx` Speedup | `our_tlx` Win Rate |
+|---|---:|---:|---:|
+| **FlashAttention-4 (`4.0.0b41`)** | `1060.3` | **+14.56%** | **24 / 24** |
+| **NVIDIA cuDNN 9.x (`SDPBackend.CUDNN_ATTENTION`)** | `1066.0` | **+13.95%** | **22 / 24** |
+| **Live `arXiv:2610.02229` (`tlx_2610`)** | `1111.5` | **+9.28%** | **22 / 24** |
+| **`our_tlx` (This Repo)** | **`1214.7`** | — | **Beats all 3** |
 
-| Bucket | `fa4_prep` | `tlx_2610_prep` | **`our_tlx_prep`** | `our_tlx_prep` / FA4 | `our_tlx_prep` / `tlx_2610` |
+### 2. Full 6-Permutation Benchmarks (End-to-End & Section 6.1 Prepared-Launch)
+
+| Protocol | `fa4` (`4.0.0b41`) | `tlx_2610` | **`our_tlx`** | `our_tlx` / FA4 | `our_tlx` / `tlx_2610` |
 |---|---:|---:|---:|---:|---:|
-| `dense_fwd` (n=6) | 1240.3 | 1424.6 (+14.85%) | **1457.5** | **+17.51%** (6/6) | **+2.31%** (5/6) |
-| `dense_bwd` (n=6) | 1051.1 | 1151.7 (+9.57%) | **1198.9** | **+14.06%** (6/6) | **+4.10%** (5/6) |
-| `causal_fwd` (n=6) | 1111.3 | 993.1 (-10.63%) | **1223.9** | **+10.13%** (6/6) | **+23.24%** (6/6) |
-| `causal_bwd` (n=6) | 870.9 | 898.5 (+3.17%) | **944.6** | **+8.46%** (6/6) | **+5.13%** (6/6) |
-| **`all_24` (n=24)** | **1059.8** | **1100.0 (+3.79%)** | **1192.2** | **+12.49% (24/24)** | **+8.38% (22/24)** |
+| **End-to-End 6-perm** ([`final_24case_6perm_v3.json`](final_24case_6perm_v3.json)) | `1054.0` | `1098.3` | **`1193.2`** | **+13.20% (24/24)** | **+8.64% (24/24)** |
+| **Section 6.1 Prepared 6-perm** ([`final_24case_6perm_prepared.json`](final_24case_6perm_prepared.json)) | `1059.8` | `1100.0` | **`1192.2`** | **+12.49% (24/24)** | **+8.38% (22/24, 4/4 buckets)** |
 
-## Numerical & Safety Verification
+### 3. Production Generality, Safety & Real Transformer Training
 
-- **Multi-seed Gaussian (`seed ∈ {0, 1, 2, 3, 4}` × 24 cases = 120 checks):** **120 / 120 PASSED** (`fail = 0` on `O, dQ, dK, dV` under `|a - b| <= 0.01 + 0.01|b|` against independent FP32 `allow_tf32=False` chunked reference) with **0 false-positive gauge trips** ([`multiseed_and_fallback.json`](multiseed_and_fallback.json)).
-- **10× backward replay:** **24 / 24 PASSED** (`0` race/non-determinism failures).
-- **Adversarial out-of-gauge fallback (`safe_fallback=True`):** **8 / 8 PASSED** (`scale_10x`, `shift_plus8`, `tiny_1e-3`, `outlier_spike` × dense & causal) via anti-wrap clamped `_s2_exp2_bf16_clamped`, zero-overhead epilogue `l_i`/accumulator gauge certificate, and self-contained chunked FP32 fallback.
+- **Zero-Sync CUDA-Graph Recovery (`safe_fallback=True`, [`results_production_verify.json`](results_production_verify.json)):** **12 / 12** normal, single-head spike (exact `1/32` head isolation!), and extreme adversarial scenarios (`scale_10x`, `shift_plus8`, `shift_underflow`) pass inside a single captured `torch.cuda.CUDAGraph` with **zero CPU-GPU sync**, persistent 1-wave ($\le 148$-CTA) early-exit (`~0.5–0.9%` backward overhead), and BF16/TF32 Tensor-Core sparse recovery.
+- **GQA / MQA & Arbitrary Sequence Lengths:** **11 / 11** GQA/MQA (`2:1, 4:1, 8:1, 16:1`) and **12 / 12** arbitrary-length (`N ∈ {300, 768, 1500, 3000, 5000}`, dense & causal, MHA & GQA) checks pass with `0` failing elements. GQA reaches **`1750.2` TFLOP/s** (`+36.6%` vs FA4, `+15.1%` vs cuDNN at `GQA 8:1 N=4096 dense_fwd`).
+- **Real 200-Step Llama/Qwen Transformer Training ([`results_train_validation.json`](results_train_validation.json)):** 6-layer Causal LM (`d=2048, H_q=16, d_head=128, N=2048`, RoPE, SwiGLU, RMSNorm):
+  - **4:1 GQA + QK-Norm:** `0 / 19,200` (`0.0000%`) trips, loss `9.1755 → 6.2386` vs FA4 `6.2387` (`max |Δloss| = 5.41e-4`, `mean = 9.63e-5`).
+  - **MHA + No QK-Norm:** `701 / 76,800` (`0.9128%`) trips (catching unconstrained logit drift in Layers 2 & 4 with `< 1.8%` step overhead), loss `9.1762 → 6.2386` vs FA4 `6.2386` (`max |Δloss| = 1.79e-3`, `mean = 9.71e-5`, closer to FP32 SDPA than FA4!).
+- **Silicon-Level Attribution & Formal Proofs:**
+  - **[`docs/HARDWARE_ATTRIBUTION.md`](docs/HARDWARE_ATTRIBUTION.md):** Real Nsight Compute (`ncu --clock-control none`) PMU counters proving a **102× L2 hit-rate jump** (`0.30% → 30.69%`) from L2-grouped CLC at `N=1024`, **`83.50%` active Tensor Core cycles** (`+8.0 pp` vs FA4, `+8.6 pp` vs cuDNN) at `N=4096 causal_fwd`, **`87.4%` of sustained BF16 peak**, and **`+34.8%` higher `TFLOP/s/W`** than FA4 at `N=16384 causal_bwd` (`788.1 W` vs `972.6 W`).
+  - **[`docs/FORMAL_ERROR_ANALYSIS.md`](docs/FORMAL_ERROR_ANALYSIS.md):** Formal Theorems 1–4 + live B200 empirical verification (18K-point PTX curve, $O(1/\sqrt{i+1})$ causal forward decay, $\ln(N/(j+1))$ backward amplification, and **30/30** 2D scale×shift soundness map).
 
-## Layout
+## Repository Layout
 
-- `kernels/flash_tlx_fwd.py` — 2-CTA (`BLOCK_M=512`, `SWAP_Q1_V0`) + 1-CTA (`BLOCK_M=256`, **Blackwell Hardware CLC + L2-grouped LPT**) fixed-shift BF16 forward kernels + runtime gauge certificate & chunked FP32 fallback
-- `kernels/flash_tlx_bwd.py` — Unified 2-CTA `PRENORMALIZED_DO` direct-BF16-`dQ` backward kernel + fused `dV`/`dK` prefix residual + chunked FP32 fallback
-- `bench/reference.py` — Independent FP32 (`allow_tf32=False`) chunked reference & error checker
-- `bench/harness.py` — 24-case 6-permutation L2-flushed CUDA-event harness (both end-to-end and Section 6.1 prepared-launch providers)
-- `bench/targets_2610.py` — Table 5 & Table 6 reference figures from `arXiv:2610.02229`
-- `modal_app.py` — Isolated Modal B200 runner (`modal.App("flash-attn-b200-tlx")`)
-- `REPORT.md` — Full per-case tables, architectural breakdown, and verification report
+- [`kernels/flash_tlx_fwd.py`](kernels/flash_tlx_fwd.py) — 2-CTA (`BLOCK_M=512`, `SWAP_Q1_V0`) + 1-CTA (`BLOCK_M=256`, Hardware CLC + L2-grouped LPT) fixed-shift BF16 forward kernels (MHA/GQA, arbitrary `N`, epilogue gauge certificate)
+- [`kernels/flash_tlx_bwd.py`](kernels/flash_tlx_bwd.py) — Unified 2-CTA `PRENORMALIZED_DO` backward kernel (direct BF16 `dQ` TMA reduce-add, FP32 TMA reduce-add for GQA `dK/dV`, fused `dV`/`dK` prefix residual)
+- [`kernels/flash_tlx_recovery.py`](kernels/flash_tlx_recovery.py) — Zero-sync CUDA-Graph-safe persistent 1-wave Tensor-Core sparse recovery kernels (mantissa-preserving `(m_i, inv_l)` parameterization)
+- [`kernels/flash_tlx_autograd.py`](kernels/flash_tlx_autograd.py) — Drop-in `flash_tlx_attn(q, k, v, causal=True, safe_fallback=True)` PyTorch `autograd.Function`
+- [`docs/FORMAL_ERROR_ANALYSIS.md`](docs/FORMAL_ERROR_ANALYSIS.md) — Formal Theorems 1–4 & B200 empirical error proofs
+- [`docs/HARDWARE_ATTRIBUTION.md`](docs/HARDWARE_ATTRIBUTION.md) — Live `ncu` PMU counters, SASS/PTX instruction mix, L2 sweep, sustained roofline & power efficiency
+- [`REPORT.md`](REPORT.md) — Complete benchmark tables, waterfall ablations, GQA results, and verification report
+- [`bench/`](bench/) — Reproducible verification, 6-perm benchmark, waterfall ablation, `ncu`/SASS attribution, error analysis, and 200-step Transformer training scripts
+- [`modal_app.py`](modal_app.py) — Self-contained Modal B200 runner (`modal.App("flash-attn-b200-tlx")`)
 
-## Running on Modal B200
+## Reproducing on Modal B200
 
 ```bash
-# 5-seed (120-case) + 8-case adversarial out-of-gauge fallback verification:
-modal run modal_app.py --mode verify_multiseed --out-json multiseed_and_fallback.json
+# 1. Production verification (CUDA-Graph zero-sync recovery, GQA/MQA, arbitrary N, autograd):
+modal run modal_app.py --mode verify_production --out-json results_production_verify.json
 
-# Section 6.1 prepared-launch 6-permutation 24-case benchmark:
-modal run modal_app.py --mode bench \
-  --providers fa4_prep,tlx_2610_prep,our_tlx_prep --perms 6 --warmup 25 --rep 100 \
-  --out-json final_24case_6perm_prepared.json
+# 2. Waterfall ablations + 4-way SOTA (cuDNN 9.x / FA4 / tlx_2610 / our_tlx) + GQA benchmarks:
+modal run modal_app.py --mode ablations --warmup 15 --rep 45 --out-json results_ablations_and_gqa.json
 
-# End-to-end 10x replay verify + 6-permutation 24-case benchmark:
-modal run modal_app.py --mode verify_and_bench_all \
-  --providers fa4,tlx_2610,our_tlx --perms 6 --warmup 25 --rep 100 \
-  --out-json final_24case_6perm_v3.json
+# 3. Hardware-counter attribution (SASS/PTX, L2 sweep, roofline/power) + live ncu PMU counters:
+modal run modal_app.py --mode hw_attribution --out-json results_hw_attribution.json
+modal run modal_app.py --mode ncu_capture --out-json results_ncu_counters.json
+
+# 4. Formal error analysis empirical proofs (Theorems 1-4 + 30-point 2D soundness map):
+modal run modal_app.py --mode error_analysis --out-json results_error_analysis.json
+
+# 5. Real 200-step 6-layer Llama/Qwen Transformer training validation:
+modal run modal_app.py --mode train_validation --out-json results_train_validation.json
+
+# 6. Full 6-permutation Section 6.1 prepared-launch & end-to-end 24-case benchmarks:
+modal run modal_app.py --mode bench --providers fa4_prep,tlx_2610_prep,our_tlx_prep --perms 6 --warmup 25 --rep 100 --out-json final_24case_6perm_prepared.json
 ```

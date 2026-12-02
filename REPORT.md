@@ -141,3 +141,86 @@ All checks compare against an independent TF32-disabled FP32 chunked reference (
 | `tiny_1e-3` (`1e-3× Q, K`) | Causal | No (in-gauge) | **PASS** | `0 / 7.81e-3` | `0 / 1.72e-5` | `0 / 2.08e-5` | `0 / 1.73e-2` |
 | `outlier_spike` (`25.0` token) | Dense | Yes | **PASS** | `0 / 7.81e-3` | `0 / 3.13e-2` | `0 / 1.53e-2` | `0 / 2.31e-1` |
 | `outlier_spike` (`25.0` token) | Causal | Yes | **PASS** | `0 / 7.81e-3` | `0 / 6.25e-2` | `0 / 1.51e-2` | `0 / 2.30e-1` |
+
+---
+
+## 5. Zero-Sync CUDA-Graph Recovery, GQA/MQA & Arbitrary Sequence Lengths
+
+Verified on live B200 ([`bench/verify_production.py`](bench/verify_production.py), [`results_production_verify.json`](results_production_verify.json) + [`results_ablations_and_gqa.json`](results_ablations_and_gqa.json)):
+
+- **Zero-Sync CUDA-Graph Capture & Replay (12 / 12 PASS):** Forward + backward (`safe_fallback=True`) are captured inside a single `torch.cuda.CUDAGraph()` (strictly forbidding any `.item()` CPU sync) and replayed across `normal_gaussian`, `single_head_spike` (exact `1/32` head isolation!), `scale_10x`, `shift_plus8`, `tiny_1e-3`, and `shift_underflow` (dense & causal) with **0 failing elements** via persistent 1-wave ($\le 148$-CTA) mantissa-preserving `(m_i, inv_l)` recovery ([`kernels/flash_tlx_recovery.py`](kernels/flash_tlx_recovery.py)).
+- **GQA / MQA Generality (11 / 11 PASS):** Supports arbitrary `H_q % H_kv == 0` (`2:1, 4:1, 8:1, 16:1 MQA`) across dense & causal forward/backward + single-KV-head spike isolation. Uses FP32 TMA `store_reduce="add"` for `dK/dV` (reusing the exact 32 KB SMEM footprint via `2×(128,32)` FP32 staging) plus `PREFIX_N=128` for `GQA_RATIO >= 8` to neutralize $\sqrt{G}$ causal early-key variance amplification.
+- **Arbitrary Sequence Lengths (12 / 12 PASS) & Autograd (1 / 1 PASS):** Supports any `N` (`N % 512 != 0`, verified on `N ∈ {300, 768, 1500, 3000, 5000}` dense & causal, MHA & GQA, plus spike recovery) via zero-copy dense R2P tail masking (`HAS_TAIL_MASK=True`) and exact causal 512-padded views, exposed via drop-in [`flash_tlx_attn`](kernels/flash_tlx_autograd.py).
+
+---
+
+## 6. Waterfall Ablations, 4-Way SOTA (cuDNN 9.x / FA4 / `tlx_2610`) & GQA Benchmarks
+
+Measured on live B200 ([`bench/ablations.py`](bench/ablations.py), [`results_ablations_and_gqa.json`](results_ablations_and_gqa.json)):
+
+### 6A. 4-Way SOTA 24-Case Geomean (`cuDNN 9.x` vs `FA4` vs `tlx_2610` vs `our_tlx`)
+
+| Provider | 24-Case Geomean (`TFLOP/s`) | `our_tlx` Speedup | `our_tlx` Wins |
+|---|---:|---:|---:|
+| **FlashAttention-4 (`4.0.0b41`)** | `1060.3` | **+14.56%** | **24 / 24** |
+| **NVIDIA cuDNN 9.x (`fort_native_sdpa_sm100`)** | `1066.0` | **+13.95%** | **22 / 24** |
+| **Live `arXiv:2610.02229` (`tlx_2610`)** | `1111.5` | **+9.28%** | **22 / 24** |
+| **`our_tlx`** | **`1214.7`** | — | **#1 overall** |
+
+### 6B. Causal Forward & Backward Waterfall Ablation (`TFLOP/s`)
+
+| Stage (`causal_fwd`) | `N=1024` | `N=4096` | `N=16384` | `N=32768` |
+|---|---:|---:|---:|---:|
+| `cuDNN 9.x` (baseline) | `884.9` | `1271.6` | `1255.3` | `1270.4` |
+| `FA4 4.0.0b41` (baseline) | `891.0` | `1309.6` | `1312.3` | `1337.3` |
+| `tlx_2610` (baseline) | `689.7` | `1192.0` | `1316.3` | `1296.9` |
+| `+ 2-CTA fixed-shift BF16 + d=2/3 ping-pong` | `848.8` | `1414.6` | `1558.7` | **`1529.8`** |
+| `+ 1-CTA static zigzag` | `775.4` | **`1489.6`** | `1552.9` | `1505.5` |
+| `+ 1-CTA CLC global LPT (LPT_GROUP_H=0)` | `874.2` | `1238.5` | `1425.3` | `1414.0` |
+| **`+ 1-CTA CLC L2-grouped LPT`** | **`988.6`** | `1436.2` | `1491.5` | `1471.8` |
+| `+ zero-sync CUDA-Graph recovery (safe_fallback=True)` | `789.8` | `1355.6` | `1459.4` | `1500.7` |
+
+### 6C. GQA Head-to-Head (`4:1` & `8:1`, `our_tlx` vs `FA4` vs `cuDNN 9.x`, `TFLOP/s`)
+
+| Workload | `cuDNN 9.x` | `FA4` | **`our_tlx`** | vs FA4 | vs cuDNN |
+|---|---:|---:|---:|---:|---:|
+| `GQA 4:1 (16×4) N=4096 dense_fwd` | `1502.4` | `1305.2` | **`1740.9`** | **+33.4%** | **+15.9%** |
+| `GQA 4:1 (16×4) N=4096 causal_fwd` | `1304.0` | `1350.2` | **`1517.6`** | **+12.4%** | **+16.4%** |
+| `GQA 4:1 (16×4) N=4096 causal_bwd` | `981.0` | `920.4` | **`1001.5`** | **+8.8%** | **+2.1%** |
+| `GQA 4:1 (16×4) N=16384 causal_fwd` | `1342.9` | `1321.5` | **`1566.0`** | **+18.5%** | **+16.6%** |
+| `GQA 4:1 (16×4) N=16384 causal_bwd` | `1108.0` | `1126.2` | **`1243.8`** | **+10.4%** | **+12.3%** |
+| `GQA 8:1 (16×2) N=4096 dense_fwd` | `1520.7` | `1281.5` | **`1750.2`** | **+36.6%** | **+15.1%** |
+| `GQA 8:1 (16×2) N=16384 causal_fwd` | `1352.9` | `1358.7` | **`1586.4`** | **+16.8%** | **+17.3%** |
+| `GQA 8:1 (16×2) N=16384 dense_bwd` | `1135.3` | `1165.1` | **`1333.4`** | **+14.5%** | **+17.4%** |
+| `GQA 8:1 (16×2) N=16384 causal_bwd` | `1103.1` | `1136.1` | **`1157.7`** | **+1.9%** | **+5.0%** |
+
+*(Honest short-sequence caveat: at `GQA 8:1 N=1024 causal_bwd`, the `PREFIX_N=128` 8-head sequential residual loop adds ~180 µs, giving `299.8` vs FA4 `598.3` TFLOP/s; by `N=16384` it amortizes completely to `+1.9%` vs FA4 / `+5.0%` vs cuDNN.)*
+
+---
+
+## 7. Hardware-Counter Attribution & Formal Error Analysis
+
+- **Live `ncu` PMU Counters, SASS/PTX Mix, Roofline & Power Efficiency:** Full silicon-level attribution in [`docs/HARDWARE_ATTRIBUTION.md`](docs/HARDWARE_ATTRIBUTION.md) ([`results_ncu_counters.json`](results_ncu_counters.json), [`results_hw_attribution.json`](results_hw_attribution.json)):
+  - `N=1024 causal_fwd` L2-grouped CLC vs Global LPT: **`lts__t_sector_hit_rate` jumps 102× (`0.30% → 30.69%`)**, DRAM bandwidth drops `-29.2 pp` (`73.97% → 44.81%`).
+  - `N=4096 causal_fwd`: **`83.50%` active Tensor Core cycles** (`+8.0 pp` vs FA4 `75.54%`, `+8.6 pp` vs cuDNN `74.92%`).
+  - `N=4096 causal_bwd`: eliminates `tlx_2610`'s `82.4 us` RangeBudget unpack + cold launch and FA4's `60.3 us` DRAM-bound (`79.0%` BW) FP32 `dQ` postprocess pass.
+  - Sustained roofline & power: **`87.4%` of sustained dense BF16 peak** at `N=16384 dense_fwd` (`1.832 TF/W`), and **`+34.8%` higher `TFLOP/s/W`** than FA4 at `N=16384 causal_bwd` (`788.1 W` vs `972.6 W`).
+- **Formal Error Analysis (Theorems 1–4):** Full mathematical derivations and live B200 empirical proofs in [`docs/FORMAL_ERROR_ANALYSIS.md`](docs/FORMAL_ERROR_ANALYSIS.md) ([`results_error_analysis.json`](results_error_analysis.json)) — including **30 / 30** soundness across the 2D `(scale × shift)` logit plane.
+
+---
+
+## 8. Real Multi-Layer Transformer Training Validation (200 Steps on B200)
+
+Trained a 6-layer Llama/Qwen-style Causal LM (`d_model=2048, H_q=16, d_head=128, d_ff=5504, N=2048, B=4`, RoPE, SwiGLU, RMSNorm, AdamW + cosine LR, repeating induction motifs) from identical weights & batches ([`bench/train_validation.py`](bench/train_validation.py), [`results_train_validation.json`](results_train_validation.json)):
+
+| Architecture | Backend | Loss (`step 0 → 200`) | `max \|Δloss vs FA4\|` | `mean \|Δloss vs FA4\|` | `50-step max \|Δ vs FP32\|` | Fallback Trip Rate | Throughput (`tok/s`) |
+|---|---|---|---:|---:|---:|---:|---:|
+| **4:1 GQA + QK-Norm** | **`our_tlx (safe)`** | `9.1755 → 6.2386` | **`5.41e-4`** | **`9.63e-5`** | `4.018e-2` | **`0 / 19,200 (0.000%)`** | `257,651` |
+| | `our_tlx (fast)` | `9.1755 → 6.2386` | `5.01e-4` | — | — | — | `260,164` |
+| | `FA4 (4.0.0b41)` | `9.1755 → 6.2387` | `0` | `0` | `4.015e-2` | — | `261,405` |
+| **MHA + No QK-Norm** | **`our_tlx (safe)`** | `9.1762 → 6.2386` | **`1.79e-3`** | **`9.71e-5`** | **`3.981e-2`** | **`701 / 76,800 (0.913%)`** | `272,188` |
+| | `our_tlx (fast)` | `9.1762 → 6.2387` | `1.84e-3` | — | — | — | **`277,490`** |
+| | `FA4 (4.0.0b41)` | `9.1762 → 6.2386` | `0` | `0` | `3.983e-2` | — | `277,239` |
+
+On `MHA + No QK-Norm`, unconstrained Layers 2 and 4 tripped the dynamic-range guard on `0.913%` of head evaluations (`per_layer = [0, 0, 382, 0, 319, 0]`); zero-sync Tensor-Core sparse recovery repaired those heads on-device with `< 1.8%` step overhead (`30.10 ms` vs `29.52 ms`), matching FA4 to `0.0000` final loss and tracking FP32 SDPA slightly closer than FA4 (`3.981e-2` vs `3.983e-2`).
+

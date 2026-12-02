@@ -630,6 +630,60 @@ def remote_bench(
     return report
 
 
+@app.function(image=image, gpu="B200", timeout=1800)
+def remote_verify_production() -> dict:
+    """Run zero-sync CUDA-Graph recovery, GQA/MQA, arbitrary seqlen, and autograd verification on B200."""
+    sys.path.insert(0, "/root/project")
+    from bench.verify_production import run_production_verification
+
+    return run_production_verification()
+
+
+@app.function(image=image, gpu="B200", timeout=2400)
+def remote_ablations(warmup: int = 15, rep: int = 50) -> dict:
+    """Run waterfall ablations, 4-way SOTA (cuDNN/FA4/tlx_2610/our_tlx), and GQA benchmarks on B200."""
+    sys.path.insert(0, "/root/project")
+    from bench.ablations import run_ablations_and_gqa
+
+    return run_ablations_and_gqa(warmup=warmup, rep=rep)
+
+
+@app.function(image=image, gpu="B200", timeout=1800)
+def remote_hw_attribution() -> dict:
+    """Run SASS/PTX instruction-mix, L2 working-set sweep, ncu probe, and power/roofline profiling on B200."""
+    sys.path.insert(0, "/root/project")
+    from bench.hw_attribution import run_hw_attribution
+
+    return run_hw_attribution()
+
+
+@app.function(image=image, gpu="B200", timeout=1800)
+def remote_ncu_capture() -> dict:
+    """Run real Nsight Compute (`ncu --clock-control none`) PMU hardware counter capture + tlx_2610 SASS."""
+    sys.path.insert(0, "/root/project")
+    from bench.ncu_capture import run_ncu_capture
+
+    return run_ncu_capture()
+
+
+@app.function(image=image, gpu="B200", timeout=1800)
+def remote_error_analysis() -> dict:
+    """Run live B200 empirical sweeps backing Theorems 1-4 of formal error analysis."""
+    sys.path.insert(0, "/root/project")
+    from bench.error_analysis import run_error_analysis
+
+    return run_error_analysis()
+
+
+@app.function(image=image, gpu="B200", timeout=1800)
+def remote_train_validation(num_steps: int = 200) -> dict:
+    """Train 6-layer Llama/Qwen Transformer (GQA+QK-Norm & MHA+No-QK-Norm) comparing our_tlx vs FA4 vs FP32."""
+    sys.path.insert(0, "/root/project")
+    from bench.train_validation import run_train_validation
+
+    return run_train_validation(num_steps=num_steps)
+
+
 @app.local_entrypoint()
 def main(
     mode: str = "probe",
@@ -654,6 +708,30 @@ def main(
         remote_profile.remote()
     elif mode == "verify_multiseed":
         res = remote_verify_multiseed_and_fallback.remote()
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "verify_production":
+        res = remote_verify_production.remote()
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "ablations":
+        res = remote_ablations.remote(warmup=warmup, rep=rep)
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "hw_attribution":
+        res = remote_hw_attribution.remote()
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "ncu_capture":
+        res = remote_ncu_capture.remote()
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "error_analysis":
+        res = remote_error_analysis.remote()
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "train_validation":
+        res = remote_train_validation.remote(num_steps=200)
         if out_json:
             Path(out_json).write_text(json.dumps(res, indent=2))
     elif mode == "diag_23":

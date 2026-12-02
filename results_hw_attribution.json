@@ -1,0 +1,893 @@
+{
+  "gpu_specs": {
+    "name": "NVIDIA B200",
+    "driver": "620.70.06",
+    "sm_count": 148,
+    "l2_cache_mb": 126.5,
+    "power_limit_w": 1000.0,
+    "power_max_w": 1000.0,
+    "max_sm_clock_mhz": 1965.0,
+    "max_mem_clock_mhz": 3996.0,
+    "peak_bf16_boost_tflops": 4764.8
+  },
+  "sass_ptx_attribution": {
+    "our_1cta_clc_causal_fwd": {
+      "name": "our_1cta_clc_causal_fwd",
+      "n_regs": 168,
+      "n_spills": 4,
+      "shared_bytes": 230040,
+      "num_warps": 12,
+      "ptx_mix": {
+        "ex2_approx": 384,
+        "fma_bf16x2": 256,
+        "add_bf16x2": 248,
+        "mul_bf16x2": 0,
+        "fma_f32x2": 448,
+        "tcgen05_mma": 80,
+        "tcgen05_ld": 32,
+        "tcgen05_st": 28,
+        "cp_async_bulk_tensor": 16,
+        "cp_reduce_async_bulk_tensor": 0,
+        "clusterlaunchcontrol": 11,
+        "ld_local_st_local": 0
+      },
+      "sass_mix": {
+        "total_sass_insns": 6338,
+        "MUFU_EX2": 384,
+        "MUFU_ALL": 387,
+        "UTCQMMA_tcgen05": 0,
+        "UTMALDG_TMA_LOAD": 0,
+        "UTMASTG_TMA_STORE": 0,
+        "UTMAREDG_TMA_REDUCE": 0,
+        "HFMA2_HADD2_HMUL2_BF16": 504,
+        "FFMA_FADD_FMUL_FP32": 611,
+        "LDL_STL_SPILLS": 13,
+        "UTCMMA_LD_ST_TMEM": 0,
+        "BAR_SYNC_MBAR": 187,
+        "top20_opcodes": [
+          [
+            "PRMT",
+            1083
+          ],
+          [
+            "FFMA2",
+            448
+          ],
+          [
+            "FHADD.BF16",
+            384
+          ],
+          [
+            "MUFU.EX2",
+            384
+          ],
+          [
+            "F2FP.BF16.F32.PACK_AB",
+            320
+          ],
+          [
+            "LOP3.LUT",
+            282
+          ],
+          [
+            "VIADD.16",
+            256
+          ],
+          [
+            "HFMA2.BF16_V2.RELU",
+            256
+          ],
+          [
+            "SEL",
+            256
+          ],
+          [
+            "FSEL",
+            256
+          ],
+          [
+            "BRA",
+            185
+          ],
+          [
+            "UIADD3",
+            165
+          ],
+          [
+            "UMOV",
+            153
+          ],
+          [
+            "FMUL2",
+            128
+          ],
+          [
+            "HFMA2.BF16_V2",
+            127
+          ],
+          [
+            "HADD2.BF16_V2",
+            121
+          ],
+          [
+            "SYNCS.PHASECHK.TRANS64.TRYWAIT",
+            110
+          ],
+          [
+            "ULOP3.LUT",
+            102
+          ],
+          [
+            "R2UR",
+            101
+          ],
+          [
+            "NOP",
+            88
+          ]
+        ]
+      }
+    },
+    "our_1cta_clc_causal_fwd_safe": {
+      "name": "our_1cta_clc_causal_fwd_safe",
+      "n_regs": 168,
+      "n_spills": 4,
+      "shared_bytes": 230040,
+      "num_warps": 12,
+      "ptx_mix": {
+        "ex2_approx": 384,
+        "fma_bf16x2": 256,
+        "add_bf16x2": 248,
+        "mul_bf16x2": 0,
+        "fma_f32x2": 448,
+        "tcgen05_mma": 80,
+        "tcgen05_ld": 32,
+        "tcgen05_st": 28,
+        "cp_async_bulk_tensor": 16,
+        "cp_reduce_async_bulk_tensor": 0,
+        "clusterlaunchcontrol": 11,
+        "ld_local_st_local": 0
+      },
+      "sass_mix": {
+        "total_sass_insns": 7225,
+        "MUFU_EX2": 384,
+        "MUFU_ALL": 387,
+        "UTCQMMA_tcgen05": 0,
+        "UTMALDG_TMA_LOAD": 0,
+        "UTMASTG_TMA_STORE": 0,
+        "UTMAREDG_TMA_REDUCE": 0,
+        "HFMA2_HADD2_HMUL2_BF16": 504,
+        "FFMA_FADD_FMUL_FP32": 1375,
+        "LDL_STL_SPILLS": 13,
+        "UTCMMA_LD_ST_TMEM": 0,
+        "BAR_SYNC_MBAR": 190,
+        "top20_opcodes": [
+          [
+            "PRMT",
+            1079
+          ],
+          [
+            "FMNMX",
+            512
+          ],
+          [
+            "FFMA2",
+            448
+          ],
+          [
+            "FHADD.BF16",
+            384
+          ],
+          [
+            "MUFU.EX2",
+            384
+          ],
+          [
+            "F2FP.BF16.F32.PACK_AB",
+            320
+          ],
+          [
+            "LOP3.LUT",
+            297
+          ],
+          [
+            "FADD",
+            273
+          ],
+          [
+            "SEL",
+            258
+          ],
+          [
+            "FSEL",
+            258
+          ],
+          [
+            "VIADD.16",
+            256
+          ],
+          [
+            "HFMA2.BF16_V2.RELU",
+            256
+          ],
+          [
+            "BRA",
+            184
+          ],
+          [
+            "UIADD3",
+            177
+          ],
+          [
+            "UMOV",
+            158
+          ],
+          [
+            "FMUL2",
+            128
+          ],
+          [
+            "HADD2.BF16_V2",
+            125
+          ],
+          [
+            "HFMA2.BF16_V2",
+            123
+          ],
+          [
+            "SYNCS.PHASECHK.TRANS64.TRYWAIT",
+            110
+          ],
+          [
+            "ULOP3.LUT",
+            110
+          ]
+        ]
+      }
+    },
+    "our_2cta_dense_fwd": {
+      "name": "our_2cta_dense_fwd",
+      "n_regs": 168,
+      "n_spills": 0,
+      "shared_bytes": 230008,
+      "num_warps": 12,
+      "ptx_mix": {
+        "ex2_approx": 0,
+        "fma_bf16x2": 128,
+        "add_bf16x2": 124,
+        "mul_bf16x2": 0,
+        "fma_f32x2": 128,
+        "tcgen05_mma": 64,
+        "tcgen05_ld": 12,
+        "tcgen05_st": 8,
+        "cp_async_bulk_tensor": 14,
+        "cp_reduce_async_bulk_tensor": 0,
+        "clusterlaunchcontrol": 0,
+        "ld_local_st_local": 0
+      },
+      "sass_mix": {
+        "total_sass_insns": 2595,
+        "MUFU_EX2": 0,
+        "MUFU_ALL": 3,
+        "UTCQMMA_tcgen05": 0,
+        "UTMALDG_TMA_LOAD": 0,
+        "UTMASTG_TMA_STORE": 0,
+        "UTMAREDG_TMA_REDUCE": 0,
+        "HFMA2_HADD2_HMUL2_BF16": 260,
+        "FFMA_FADD_FMUL_FP32": 272,
+        "LDL_STL_SPILLS": 0,
+        "UTCMMA_LD_ST_TMEM": 0,
+        "BAR_SYNC_MBAR": 154,
+        "top20_opcodes": [
+          [
+            "PRMT",
+            261
+          ],
+          [
+            "BRA",
+            169
+          ],
+          [
+            "UIADD3",
+            165
+          ],
+          [
+            "UMOV",
+            144
+          ],
+          [
+            "FFMA2",
+            128
+          ],
+          [
+            "VIADD.16",
+            128
+          ],
+          [
+            "HFMA2.BF16_V2.RELU",
+            128
+          ],
+          [
+            "FMUL2",
+            128
+          ],
+          [
+            "F2FP.BF16.F32.PACK_AB",
+            128
+          ],
+          [
+            "ULOP3.LUT",
+            96
+          ],
+          [
+            "SYNCS.PHASECHK.TRANS64.TRYWAIT",
+            91
+          ],
+          [
+            "UTCHMMA.2CTA",
+            64
+          ],
+          [
+            "HFMA2.BF16_V2",
+            64
+          ],
+          [
+            "HADD2.BF16_V2",
+            60
+          ],
+          [
+            "LOP3.LUT",
+            55
+          ],
+          [
+            "NOP",
+            53
+          ],
+          [
+            "R2UR",
+            51
+          ],
+          [
+            "MOV",
+            43
+          ],
+          [
+            "SHF.L.U32",
+            35
+          ],
+          [
+            "STS.128",
+            32
+          ]
+        ]
+      }
+    },
+    "our_2cta_causal_bwd": {
+      "name": "our_2cta_causal_bwd",
+      "n_regs": 128,
+      "n_spills": 38,
+      "shared_bytes": 231680,
+      "num_warps": 16,
+      "ptx_mix": {
+        "ex2_approx": 64,
+        "fma_bf16x2": 64,
+        "add_bf16x2": 0,
+        "mul_bf16x2": 64,
+        "fma_f32x2": 96,
+        "tcgen05_mma": 96,
+        "tcgen05_ld": 14,
+        "tcgen05_st": 4,
+        "cp_async_bulk_tensor": 25,
+        "cp_reduce_async_bulk_tensor": 4,
+        "clusterlaunchcontrol": 0,
+        "ld_local_st_local": 0
+      },
+      "sass_mix": {
+        "total_sass_insns": 4359,
+        "MUFU_EX2": 64,
+        "MUFU_ALL": 70,
+        "UTCQMMA_tcgen05": 0,
+        "UTMALDG_TMA_LOAD": 0,
+        "UTMASTG_TMA_STORE": 2,
+        "UTMAREDG_TMA_REDUCE": 2,
+        "HFMA2_HADD2_HMUL2_BF16": 128,
+        "FFMA_FADD_FMUL_FP32": 293,
+        "LDL_STL_SPILLS": 171,
+        "UTCMMA_LD_ST_TMEM": 0,
+        "BAR_SYNC_MBAR": 239,
+        "top20_opcodes": [
+          [
+            "UMOV",
+            326
+          ],
+          [
+            "PRMT",
+            301
+          ],
+          [
+            "UIADD3",
+            294
+          ],
+          [
+            "BRA",
+            227
+          ],
+          [
+            "F2FP.BF16.F32.PACK_AB",
+            224
+          ],
+          [
+            "ULOP3.LUT",
+            201
+          ],
+          [
+            "R2UR",
+            192
+          ],
+          [
+            "IMAD.U32",
+            143
+          ],
+          [
+            "SYNCS.PHASECHK.TRANS64.TRYWAIT",
+            124
+          ],
+          [
+            "ISETP.GT.AND",
+            122
+          ],
+          [
+            "FFMA2",
+            96
+          ],
+          [
+            "FADD2",
+            96
+          ],
+          [
+            "FMUL2",
+            96
+          ],
+          [
+            "UTCHMMA.2CTA",
+            96
+          ],
+          [
+            "IMAD.MOV.U32",
+            82
+          ],
+          [
+            "NOP",
+            71
+          ],
+          [
+            "LOP3.LUT",
+            64
+          ],
+          [
+            "VIADD.16",
+            64
+          ],
+          [
+            "HFMA2.BF16_V2.RELU",
+            64
+          ],
+          [
+            "SEL",
+            64
+          ]
+        ]
+      }
+    },
+    "our_2cta_dense_bwd": {
+      "name": "our_2cta_dense_bwd",
+      "n_regs": 128,
+      "n_spills": 0,
+      "shared_bytes": 231680,
+      "num_warps": 16,
+      "ptx_mix": {
+        "ex2_approx": 0,
+        "fma_bf16x2": 32,
+        "add_bf16x2": 0,
+        "mul_bf16x2": 32,
+        "fma_f32x2": 32,
+        "tcgen05_mma": 96,
+        "tcgen05_ld": 10,
+        "tcgen05_st": 2,
+        "cp_async_bulk_tensor": 21,
+        "cp_reduce_async_bulk_tensor": 4,
+        "clusterlaunchcontrol": 0,
+        "ld_local_st_local": 0
+      },
+      "sass_mix": {
+        "total_sass_insns": 2846,
+        "MUFU_EX2": 0,
+        "MUFU_ALL": 6,
+        "UTCQMMA_tcgen05": 0,
+        "UTMALDG_TMA_LOAD": 0,
+        "UTMASTG_TMA_STORE": 0,
+        "UTMAREDG_TMA_REDUCE": 0,
+        "HFMA2_HADD2_HMUL2_BF16": 64,
+        "FFMA_FADD_FMUL_FP32": 130,
+        "LDL_STL_SPILLS": 0,
+        "UTCMMA_LD_ST_TMEM": 0,
+        "BAR_SYNC_MBAR": 212,
+        "top20_opcodes": [
+          [
+            "UMOV",
+            331
+          ],
+          [
+            "UIADD3",
+            232
+          ],
+          [
+            "R2UR",
+            204
+          ],
+          [
+            "BRA",
+            200
+          ],
+          [
+            "ULOP3.LUT",
+            153
+          ],
+          [
+            "F2FP.BF16.F32.PACK_AB",
+            128
+          ],
+          [
+            "SYNCS.PHASECHK.TRANS64.TRYWAIT",
+            116
+          ],
+          [
+            "UTCHMMA.2CTA",
+            96
+          ],
+          [
+            "IMAD.MOV.U32",
+            75
+          ],
+          [
+            "IMAD.U32",
+            72
+          ],
+          [
+            "FMUL2",
+            64
+          ],
+          [
+            "NOP",
+            62
+          ],
+          [
+            "LOP3.LUT",
+            58
+          ],
+          [
+            "BAR.SYNC.DEFER_BLOCKING",
+            39
+          ],
+          [
+            "BRA.U",
+            36
+          ],
+          [
+            "PRMT",
+            35
+          ],
+          [
+            "SHF.L.U32",
+            33
+          ],
+          [
+            "FFMA2",
+            32
+          ],
+          [
+            "VIADD.16",
+            32
+          ],
+          [
+            "HFMA2.BF16_V2.RELU",
+            32
+          ]
+        ]
+      }
+    }
+  },
+  "l2_working_set_model": {
+    "N1024_sweep": {
+      "grp_0": {
+        "lpt_group_h": 0,
+        "active_heads": 512,
+        "kv_working_set_mb": 256.0,
+        "fits_in_l2": false,
+        "ms": 0.16068053195873896,
+        "tflops": 855.355355104829
+      },
+      "grp_512": {
+        "lpt_group_h": 512,
+        "active_heads": 512,
+        "kv_working_set_mb": 256.0,
+        "fits_in_l2": false,
+        "ms": 0.173573333521684,
+        "tflops": 791.8206713177526
+      },
+      "grp_256": {
+        "lpt_group_h": 256,
+        "active_heads": 256,
+        "kv_working_set_mb": 128.0,
+        "fits_in_l2": false,
+        "ms": 0.17206079935034116,
+        "tflops": 798.7813260831947
+      },
+      "grp_128": {
+        "lpt_group_h": 128,
+        "active_heads": 128,
+        "kv_working_set_mb": 64.0,
+        "fits_in_l2": true,
+        "ms": 0.1471024014055729,
+        "tflops": 934.3080205269389
+      },
+      "grp_64": {
+        "lpt_group_h": 64,
+        "active_heads": 64,
+        "kv_working_set_mb": 32.0,
+        "fits_in_l2": true,
+        "ms": 0.1430416000386079,
+        "tflops": 960.8320477043342
+      },
+      "grp_32": {
+        "lpt_group_h": 32,
+        "active_heads": 32,
+        "kv_working_set_mb": 16.0,
+        "fits_in_l2": true,
+        "ms": 0.14494933386643727,
+        "tflops": 948.186168269268
+      },
+      "grp_16": {
+        "lpt_group_h": 16,
+        "active_heads": 16,
+        "kv_working_set_mb": 8.0,
+        "fits_in_l2": true,
+        "ms": 0.14889760166406632,
+        "tflops": 923.043433446842
+      },
+      "grp_8": {
+        "lpt_group_h": 8,
+        "active_heads": 8,
+        "kv_working_set_mb": 4.0,
+        "fits_in_l2": true,
+        "ms": 0.15448639964063962,
+        "tflops": 889.6508287571285
+      }
+    }
+  },
+  "ncu_probe": {
+    "available": false,
+    "ncu_bin": "/usr/local/cuda/bin/ncu",
+    "returncode": 9,
+    "stdout_tail": "==PROF== Connected to process 95 (/usr/local/bin/python3)\n\n==ERROR== An error was reported by the driver:\n==ERROR== Failed to lock GPU clock frequencies! Try locking the clocks externally (e.g. using 'nvidia-smi --lock-gpu-clocks=tdp,tdp') or profile without fixed frequencies (see '--clock-control').\n==ERROR== Failed to profile \"distribution_elementwise_grid...\" in process 95\n==PROF== Trying to shutdown target application\n==ERROR== The application returned an error code (9).\n",
+    "stderr_tail": ""
+  },
+  "power_and_roofline": {
+    "N4096_causal_fwd": {
+      "our_tlx": {
+        "iters": 3770,
+        "ms_per_iter": 0.4783658055474967,
+        "sustained_tflops": 1149.2372730504771,
+        "mean_power_w": 778.925,
+        "max_power_w": 1017.15,
+        "tflops_per_watt": 1.4754145431851298,
+        "mean_sm_clock_mhz": 1324.090909090909,
+        "mean_temp_c": 52.63045454545454,
+        "num_power_samples": 22,
+        "peak_bf16_at_obs_clk_tflops": 3210.7,
+        "pct_peak_at_obs_clk": 35.8
+      },
+      "fa4": {
+        "iters": 3480,
+        "ms_per_iter": 0.5174451455302622,
+        "sustained_tflops": 1062.442692982706,
+        "mean_power_w": 788.4459090909091,
+        "max_power_w": 1014.8,
+        "tflops_per_watt": 1.3475150048120859,
+        "mean_sm_clock_mhz": 1393.0454545454545,
+        "mean_temp_c": 54.315000000000005,
+        "num_power_samples": 22,
+        "peak_bf16_at_obs_clk_tflops": 3377.9,
+        "pct_peak_at_obs_clk": 31.5
+      },
+      "tlx_2610": {
+        "iters": 3300,
+        "ms_per_iter": 0.545763272372159,
+        "sustained_tflops": 1007.3155188667927,
+        "mean_power_w": 968.7538095238094,
+        "max_power_w": 994.97,
+        "tflops_per_watt": 1.0398054789192914,
+        "mean_sm_clock_mhz": 1564.142857142857,
+        "mean_temp_c": 56.947142857142865,
+        "num_power_samples": 21,
+        "peak_bf16_at_obs_clk_tflops": 3792.8,
+        "pct_peak_at_obs_clk": 26.6
+      },
+      "cudnn": {
+        "iters": 3370,
+        "ms_per_iter": 0.5355157959708828,
+        "sustained_tflops": 1026.5912192026012,
+        "mean_power_w": 782.3982608695652,
+        "max_power_w": 1003.25,
+        "tflops_per_watt": 1.3121082580904992,
+        "mean_sm_clock_mhz": 1357.4782608695652,
+        "mean_temp_c": 56.02956521739131,
+        "num_power_samples": 23,
+        "peak_bf16_at_obs_clk_tflops": 3291.7,
+        "pct_peak_at_obs_clk": 31.2
+      }
+    },
+    "N4096_causal_bwd": {
+      "our_tlx": {
+        "iters": 1260,
+        "ms_per_iter": 1.437443130735367,
+        "sustained_tflops": 956.1348935014145,
+        "mean_power_w": 787.1754545454546,
+        "max_power_w": 1006.07,
+        "tflops_per_watt": 1.2146401262645106,
+        "mean_sm_clock_mhz": 1515.5,
+        "mean_temp_c": 56.029545454545456,
+        "num_power_samples": 22,
+        "peak_bf16_at_obs_clk_tflops": 3674.8,
+        "pct_peak_at_obs_clk": 26.0
+      },
+      "fa4": {
+        "iters": 1150,
+        "ms_per_iter": 1.5701040251358696,
+        "sustained_tflops": 875.3493480160123,
+        "mean_power_w": 773.0827272727273,
+        "max_power_w": 1002.92,
+        "tflops_per_watt": 1.1322841878825312,
+        "mean_sm_clock_mhz": 1531.3181818181818,
+        "mean_temp_c": 55.653636363636366,
+        "num_power_samples": 22,
+        "peak_bf16_at_obs_clk_tflops": 3713.2,
+        "pct_peak_at_obs_clk": 23.6
+      },
+      "tlx_2610": {
+        "iters": 1200,
+        "ms_per_iter": 1.5109190877278647,
+        "sustained_tflops": 909.6380778316998,
+        "mean_power_w": 980.4827272727272,
+        "max_power_w": 990.5,
+        "tflops_per_watt": 0.9277451326061744,
+        "mean_sm_clock_mhz": 1507.1818181818182,
+        "mean_temp_c": 58.415909090909096,
+        "num_power_samples": 22,
+        "peak_bf16_at_obs_clk_tflops": 3654.7,
+        "pct_peak_at_obs_clk": 24.9
+      },
+      "cudnn": {
+        "iters": 1190,
+        "ms_per_iter": 1.5256317908022583,
+        "sustained_tflops": 900.8658203151842,
+        "mean_power_w": 780.9321739130435,
+        "max_power_w": 1012.53,
+        "tflops_per_watt": 1.1535775454111272,
+        "mean_sm_clock_mhz": 1414.3478260869565,
+        "mean_temp_c": 56.59347826086957,
+        "num_power_samples": 23,
+        "peak_bf16_at_obs_clk_tflops": 3429.6,
+        "pct_peak_at_obs_clk": 26.3
+      }
+    },
+    "N16384_dense_fwd": {
+      "our_tlx": {
+        "iters": 600,
+        "ms_per_iter": 3.0227860514322917,
+        "sustained_tflops": 1454.964538102214,
+        "mean_power_w": 794.2863636363636,
+        "max_power_w": 1015.01,
+        "tflops_per_watt": 1.831788388561986,
+        "mean_sm_clock_mhz": 1372.8636363636363,
+        "mean_temp_c": 58.90772727272727,
+        "num_power_samples": 22,
+        "peak_bf16_at_obs_clk_tflops": 3329.0,
+        "pct_peak_at_obs_clk": 43.7
+      },
+      "fa4": {
+        "iters": 540,
+        "ms_per_iter": 3.3896443684895834,
+        "sustained_tflops": 1297.494967905367,
+        "mean_power_w": 795.1490909090909,
+        "max_power_w": 1008.44,
+        "tflops_per_watt": 1.6317631281222318,
+        "mean_sm_clock_mhz": 1451.6818181818182,
+        "mean_temp_c": 59.16090909090909,
+        "num_power_samples": 22,
+        "peak_bf16_at_obs_clk_tflops": 3520.1,
+        "pct_peak_at_obs_clk": 36.9
+      },
+      "tlx_2610": {
+        "iters": 600,
+        "ms_per_iter": 3.0312325032552083,
+        "sustained_tflops": 1450.9103166388538,
+        "mean_power_w": 793.8195652173912,
+        "max_power_w": 1014.6,
+        "tflops_per_watt": 1.8277583221843559,
+        "mean_sm_clock_mhz": 1365.6521739130435,
+        "mean_temp_c": 58.856521739130436,
+        "num_power_samples": 23,
+        "peak_bf16_at_obs_clk_tflops": 3311.5,
+        "pct_peak_at_obs_clk": 43.8
+      },
+      "cudnn": {
+        "iters": 530,
+        "ms_per_iter": 3.430720951872052,
+        "sustained_tflops": 1281.9598483240395,
+        "mean_power_w": 763.5871428571429,
+        "max_power_w": 1001.79,
+        "tflops_per_watt": 1.6788651568009407,
+        "mean_sm_clock_mhz": 1437.3333333333333,
+        "mean_temp_c": 59.3947619047619,
+        "num_power_samples": 21,
+        "peak_bf16_at_obs_clk_tflops": 3485.3,
+        "pct_peak_at_obs_clk": 36.8
+      }
+    },
+    "N16384_causal_bwd": {
+      "our_tlx": {
+        "iters": 390,
+        "ms_per_iter": 4.61691644130609,
+        "sustained_tflops": 1190.7423945764076,
+        "mean_power_w": 788.0877272727273,
+        "max_power_w": 1007.93,
+        "tflops_per_watt": 1.5109261994183254,
+        "mean_sm_clock_mhz": 1410.5454545454545,
+        "mean_temp_c": 56.59818181818182,
+        "num_power_samples": 22,
+        "peak_bf16_at_obs_clk_tflops": 3420.3,
+        "pct_peak_at_obs_clk": 34.8
+      },
+      "fa4": {
+        "iters": 360,
+        "ms_per_iter": 5.041420152452257,
+        "sustained_tflops": 1090.478074160486,
+        "mean_power_w": 972.5500000000001,
+        "max_power_w": 1010.08,
+        "tflops_per_watt": 1.1212565669225087,
+        "mean_sm_clock_mhz": 1430.2608695652175,
+        "mean_temp_c": 59.37652173913044,
+        "num_power_samples": 23,
+        "peak_bf16_at_obs_clk_tflops": 3468.1,
+        "pct_peak_at_obs_clk": 31.4
+      },
+      "tlx_2610": {
+        "iters": 370,
+        "ms_per_iter": 4.9590450802364865,
+        "sustained_tflops": 1108.5920877770752,
+        "mean_power_w": 778.809,
+        "max_power_w": 1009.79,
+        "tflops_per_watt": 1.4234453990350333,
+        "mean_sm_clock_mhz": 1498.3,
+        "mean_temp_c": 55.156499999999994,
+        "num_power_samples": 20,
+        "peak_bf16_at_obs_clk_tflops": 3633.1,
+        "pct_peak_at_obs_clk": 30.5
+      },
+      "cudnn": {
+        "iters": 350,
+        "ms_per_iter": 5.150442592075893,
+        "sustained_tflops": 1067.3952850844612,
+        "mean_power_w": 806.0134782608696,
+        "max_power_w": 1011.95,
+        "tflops_per_watt": 1.324289622783447,
+        "mean_sm_clock_mhz": 1385.0,
+        "mean_temp_c": 56.16565217391304,
+        "num_power_samples": 23,
+        "peak_bf16_at_obs_clk_tflops": 3358.4,
+        "pct_peak_at_obs_clk": 31.8
+      }
+    }
+  }
+}

@@ -38,6 +38,10 @@ from triton.language.extra.tlx.warp_spec import get_bufidx_phase
 from triton.tools.tensor_descriptor import TensorDescriptor
 
 from kernels.flash_tlx_fwd import _ensure_allocator, _get_sm_count, _s2_exp2_bf16
+from kernels.flash_tlx_recovery import (
+    _bwd_sparse_recovery_dkv_bshd,
+    _bwd_sparse_recovery_dq_delta_bshd,
+)
 from triton.language import core
 
 
@@ -152,12 +156,9 @@ def _bwd_prefix_delta_bshd(
     HEAD_DIM: tl.constexpr,
     BLOCK_M: tl.constexpr = 64,
     BLOCK_N: tl.constexpr = 128,
+    GQA_RATIO: tl.constexpr = 1,
 ):
-    """Tiny (2, B*H) causal prefix Delta kernel computing exact D_i / l_i for rows 0..127.
-
-    Keeping this outside the 2-CTA main kernel avoids cross-warp SMEM reduction scratch
-    and register spills in Task 0, unlocking (EPILOGUE_SUBTILE=2,1) & (4,2) for causal!
-    """
+    """Tiny (1, B*H_q) causal prefix Delta kernel computing exact D_i / l_i for rows 0..63."""
     _BF16_FIXED_GAUGE: tl.constexpr = 4.055517269
     _RCP_LN2: tl.constexpr = 1.4426950408889634
     qk_scale = sm_scale * _RCP_LN2
@@ -168,11 +169,14 @@ def _bwd_prefix_delta_bshd(
     hz = tl.program_id(1)
     off_b = hz // N_HEAD
     off_h = hz % N_HEAD
-    row_stride: tl.constexpr = N_HEAD * HEAD_DIM
-    base = off_b * (N_CTX * row_stride) + off_h * HEAD_DIM
+    N_HEAD_KV: tl.constexpr = N_HEAD // GQA_RATIO
+    q_row_stride: tl.constexpr = N_HEAD * HEAD_DIM
+    kv_row_stride: tl.constexpr = N_HEAD_KV * HEAD_DIM
+    q_base = off_b * (N_CTX * q_row_stride) + off_h * HEAD_DIM
+    kv_base = off_b * (N_CTX * kv_row_stride) + (off_h // GQA_RATIO) * HEAD_DIM
 
-    q = tl.load(Q + base + row[:, None] * row_stride + dim[None, :])
-    k = tl.load(K + base + key[:, None] * row_stride + dim[None, :])
+    q = tl.load(Q + q_base + row[:, None] * q_row_stride + dim[None, :])
+    k = tl.load(K + kv_base + key[:, None] * kv_row_stride + dim[None, :])
     qk = tl.dot(q, tl.trans(k))
     p = tl.where(
         key[None, :] <= row[:, None],
@@ -180,8 +184,8 @@ def _bwd_prefix_delta_bshd(
         0.0,
     )
     p_f = p.to(tl.bfloat16).to(tl.float32)
-    do_s = tl.load(DO_SCALED + base + row[:, None] * row_stride + dim[None, :])
-    v = tl.load(V + base + key[:, None] * row_stride + dim[None, :])
+    do_s = tl.load(DO_SCALED + q_base + row[:, None] * q_row_stride + dim[None, :])
+    v = tl.load(V + kv_base + key[:, None] * kv_row_stride + dim[None, :])
     dp = tl.dot(do_s, tl.trans(v))
     delta = tl.sum(p_f * dp, axis=1) / tl.sum(p_f, axis=1)
     tl.store(DELTA + hz * N_CTX + row, delta)
@@ -203,59 +207,75 @@ def _bwd_prefix_dv_residual_bshd(
     N_HEAD: tl.constexpr,
     HEAD_DIM: tl.constexpr,
     PREFIX_N: tl.constexpr = 32,
+    GQA_RATIO: tl.constexpr = 1,
 ):
-    """Fused (B*H,) causal prefix residual correcting BF16 rounding on keys 0..31 for BOTH dV and dK.
+    """Fused (B*H_kv,) causal prefix residual correcting BF16 rounding on keys 0..31 for BOTH dV and dK.
 
-    Uses exact algebraic identities so both residual factors are O(1e-3) and BF16 dots reach O(1e-6) accuracy:
-      dV corr: (P_exact - p_h * inv_l) @ dO + p_h @ (dO * inv_l - dO_scaled)
-      dK corr: (dS_exact^T - dS_approx^T) @ Q * sm_scale
+    Supports both MHA (`GQA_RATIO==1`) and GQA (`GQA_RATIO>1`, looping over query heads per KV head).
     """
     _BF16_FIXED_GAUGE: tl.constexpr = 4.055517269
     _RCP_LN2: tl.constexpr = 1.4426950408889634
     qk_scale = sm_scale * _RCP_LN2
 
-    hz = tl.program_id(0)
-    off_b = hz // N_HEAD
-    off_h = hz % N_HEAD
-    row_stride: tl.constexpr = N_HEAD * HEAD_DIM
-    base = off_b * (N_CTX * row_stride) + off_h * HEAD_DIM
+    N_HEAD_KV: tl.constexpr = N_HEAD // GQA_RATIO
+    hz_kv = tl.program_id(0)
+    off_b = hz_kv // N_HEAD_KV
+    off_hkv = hz_kv % N_HEAD_KV
+    q_row_stride: tl.constexpr = N_HEAD * HEAD_DIM
+    kv_row_stride: tl.constexpr = N_HEAD_KV * HEAD_DIM
+    kv_base = off_b * (N_CTX * kv_row_stride) + off_hkv * HEAD_DIM
 
     idx = tl.arange(0, PREFIX_N)
     dim = tl.arange(0, HEAD_DIM)
-    ptrs = base + idx[:, None] * row_stride + dim[None, :]
+    kv_ptrs = kv_base + idx[:, None] * kv_row_stride + dim[None, :]
 
-    k = tl.load(K + ptrs)
-    q = tl.load(Q + ptrs)
-    v = tl.load(V + ptrs)
-    qk = tl.dot(k, tl.trans(q))
+    k = tl.load(K + kv_ptrs)
+    v = tl.load(V + kv_ptrs)
     keep = idx[:, None] <= idx[None, :]
-    p_exact = tl.where(keep, tl.math.exp2(qk * qk_scale - _BF16_FIXED_GAUGE), 0.0)
-    p_h = p_exact.to(tl.bfloat16)
-    l_exact = tl.sum(p_exact, axis=0)
-    P_exact = p_exact / l_exact[None, :]
 
-    inv_l = tl.load(INV_L + hz * N_CTX + idx)
-    delta_approx = tl.load(DELTA + hz * N_CTX + idx)
-    do = tl.load(DO + ptrs)
-    do_scaled = tl.load(DO_SCALED + ptrs)
+    dv_corr_tot = tl.zeros([PREFIX_N, HEAD_DIM], dtype=tl.float32)
+    dk_corr_tot = tl.zeros([PREFIX_N, HEAD_DIM], dtype=tl.float32)
 
-    # 1) Exact dV residual on keys 0..31
-    delta_p = (P_exact - p_h.to(tl.float32) * inv_l[None, :]).to(tl.bfloat16)
-    do_res = (do.to(tl.float32) * inv_l[:, None] - do_scaled.to(tl.float32)).to(tl.bfloat16)
-    dv_corr = tl.dot(delta_p, do) + tl.dot(p_h, do_res)
-    dv_orig = tl.load(DV + ptrs).to(tl.float32)
-    tl.store(DV + ptrs, (dv_orig + dv_corr).to(tl.bfloat16))
+    for g in range(0, GQA_RATIO):
+        off_hq = off_hkv * GQA_RATIO + g
+        hz_q = off_b * N_HEAD + off_hq
+        q_base = off_b * (N_CTX * q_row_stride) + off_hq * HEAD_DIM
+        q_ptrs = q_base + idx[:, None] * q_row_stride + dim[None, :]
 
-    # 2) Exact dK residual on keys 0..31 (zero extra kernel launch, reuses Q/K/DO/P_exact!)
-    dp_exact = tl.dot(v, tl.trans(do))
-    D_exact = tl.sum(P_exact * dp_exact, axis=0)
-    ds_exact = P_exact * (dp_exact - D_exact[None, :])
-    dp_approx = tl.dot(v, tl.trans(do_scaled))
-    ds_approx = (p_h.to(tl.float32) * (dp_approx - delta_approx[None, :])).to(tl.bfloat16)
-    ds_res = (ds_exact - ds_approx.to(tl.float32)).to(tl.bfloat16)
-    dk_corr = tl.dot(ds_res, q) * sm_scale
-    dk_orig = tl.load(DK + ptrs).to(tl.float32)
-    tl.store(DK + ptrs, (dk_orig + dk_corr).to(tl.bfloat16))
+        q = tl.load(Q + q_ptrs)
+        qk = tl.dot(k, tl.trans(q))
+        p_exact = tl.where(keep, tl.math.exp2(qk * qk_scale - _BF16_FIXED_GAUGE), 0.0)
+        p_h = p_exact.to(tl.bfloat16)
+        l_exact = tl.sum(p_exact, axis=0)
+        P_exact = p_exact / l_exact[None, :]
+
+        inv_l = tl.load(INV_L + hz_q * N_CTX + idx)
+        delta_approx = tl.load(DELTA + hz_q * N_CTX + idx)
+        do = tl.load(DO + q_ptrs)
+        do_scaled = tl.load(DO_SCALED + q_ptrs)
+
+        # 1) Exact dV residual on keys 0..31
+        delta_p = (P_exact - p_h.to(tl.float32) * inv_l[None, :]).to(tl.bfloat16)
+        do_res = (do.to(tl.float32) * inv_l[:, None] - do_scaled.to(tl.float32)).to(tl.bfloat16)
+        dv_corr_tot += tl.dot(delta_p, do) + tl.dot(p_h, do_res)
+
+        # 2) Exact dK residual on keys 0..31
+        dp_exact = tl.dot(v, tl.trans(do))
+        D_exact = tl.sum(P_exact * dp_exact, axis=0)
+        ds_exact = P_exact * (dp_exact - D_exact[None, :])
+        dp_approx = tl.dot(v, tl.trans(do_scaled))
+        ds_approx = (p_h.to(tl.float32) * (dp_approx - delta_approx[None, :])).to(tl.bfloat16)
+        ds_res = (ds_exact - ds_approx.to(tl.float32)).to(tl.bfloat16)
+        dk_corr_tot += tl.dot(ds_res, q) * sm_scale
+
+    dv_orig = tl.load(DV + kv_ptrs).to(tl.float32)
+    dk_orig = tl.load(DK + kv_ptrs).to(tl.float32)
+    if GQA_RATIO > 1:
+        tl.store(DV + kv_ptrs, dv_orig + dv_corr_tot)
+        tl.store(DK + kv_ptrs, dk_orig + dk_corr_tot)
+    else:
+        tl.store(DV + kv_ptrs, (dv_orig + dv_corr_tot).to(tl.bfloat16))
+        tl.store(DK + kv_ptrs, (dk_orig + dk_corr_tot).to(tl.bfloat16))
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +410,8 @@ def _bwd_compute_loop_2cta(
     qk_scale,
     cluster_cta_rank,
     CAUSAL: tl.constexpr,
+    HAS_TAIL_MASK: tl.constexpr = False,
+    ACTUAL_N=0,
 ):
     _BF16_FIXED_GAUGE: tl.constexpr = 4.055517269
     _EXP2_BF16_BIAS: tl.constexpr = 126.0
@@ -435,6 +457,9 @@ def _bwd_compute_loop_2cta(
             else:
                 # 100% branchless packed BF16 exp2 (zero MUFU.EX2!)
                 p_h = _s2_exp2_bf16(qkT, _A2, _B2M)
+
+            if HAS_TAIL_MASK:
+                p_h = tl.where(offs_n[:, None] < ACTUAL_N, p_h, 0.0).to(tl.bfloat16)
 
             tlx.local_store(p_tiles[tmem_buf_id], p_h)
             tlx.barrier_arrive(qk_empties[tmem_buf_id], 1, remote_cta_rank=0)
@@ -753,8 +778,10 @@ def _bwd_load_2cta(
     d_empties,
     cluster_cta_rank,
     is_leader,
+    GQA_RATIO: tl.constexpr = 1,
 ):
     start_block_n = start_n * 128
+    kv_head = head // GQA_RATIO
     kv_buf_id, kv_phase = get_bufidx_phase(tile_count, 1)
 
     tlx.barrier_wait(k_empties[kv_buf_id], kv_phase ^ 1)
@@ -764,12 +791,12 @@ def _bwd_load_2cta(
     if is_leader:
         tlx.barrier_expect_bytes(k_fulls[kv_buf_id], 2 * 128 * 128 * 2)
     tlx.async_descriptor_load(
-        desc_k, k_tiles[kv_buf_id], [batch, head, start_block_n, 0], k_fulls[kv_buf_id], two_ctas=tl.constexpr(True)
+        desc_k, k_tiles[kv_buf_id], [batch, kv_head, start_block_n, 0], k_fulls[kv_buf_id], two_ctas=tl.constexpr(True)
     )
     if is_leader:
         tlx.barrier_expect_bytes(v_fulls[kv_buf_id], 2 * 128 * 128 * 2)
     tlx.async_descriptor_load(
-        desc_v, v_tiles[kv_buf_id], [batch, head, start_block_n, 0], v_fulls[kv_buf_id], two_ctas=tl.constexpr(True)
+        desc_v, v_tiles[kv_buf_id], [batch, kv_head, start_block_n, 0], v_fulls[kv_buf_id], two_ctas=tl.constexpr(True)
     )
 
     curr_m = start_m
@@ -820,7 +847,7 @@ def _bwd_load_2cta(
     tlx.async_descriptor_load(
         desc_kt,
         kt_tiles[kv_buf_id],
-        [batch, head, lower_start_block_n, cluster_cta_rank * 64],
+        [batch, kv_head, lower_start_block_n, cluster_cta_rank * 64],
         kt_fulls[kv_buf_id],
         two_ctas=tl.constexpr(True),
     )
@@ -926,6 +953,9 @@ def _bwd_2cta_unified_kernel(
     SCHED_MODE: tl.constexpr,
     EPILOGUE_SUBTILE: tl.constexpr,
     DQ_STAGE_COUNT: tl.constexpr,
+    GQA_RATIO: tl.constexpr = 1,
+    HAS_TAIL_MASK: tl.constexpr = False,
+    ACTUAL_N=0,
 ):
     _RCP_LN2: tl.constexpr = 1.4426950408889634
     qk_scale = sm_scale * _RCP_LN2
@@ -980,8 +1010,13 @@ def _bwd_2cta_unified_kernel(
     DQ_PACK_ITERS: tl.constexpr = 64 // DQ_SLICE_N
     dq_store_buf = tlx.local_alloc((128, DQ_SLICE_N), tl.bfloat16, DQ_STAGE_COUNT)
 
-    sdv_store_buf = tlx.local_alloc((128, 64), tl.bfloat16, 2, reuse=v_smem_alias)
-    sdk_store_buf = tlx.local_alloc((128, 64), tl.bfloat16, 2, reuse=k_smem_alias)
+    if GQA_RATIO > 1:
+        # Exact same 32 KB SMEM footprint (2 x 128x32 FP32 == 2 x 128x64 BF16), zero GQA rounding error!
+        sdv_store_buf = tlx.local_alloc((128, 32), tl.float32, 2, reuse=v_smem_alias)
+        sdk_store_buf = tlx.local_alloc((128, 32), tl.float32, 2, reuse=k_smem_alias)
+    else:
+        sdv_store_buf = tlx.local_alloc((128, 64), tl.bfloat16, 2, reuse=v_smem_alias)
+        sdk_store_buf = tlx.local_alloc((128, 64), tl.bfloat16, 2, reuse=k_smem_alias)
     v_smem_alias.set_buffer_overlap(
         tlx.reuse_group(v_tiles, tlx.reuse_group(sdv_store_buf, group_size=2), group_type=tlx.reuse_group_type.shared)
     )
@@ -1064,30 +1099,59 @@ def _bwd_2cta_unified_kernel(
                     qk_scale,
                     cluster_cta_rank,
                     CAUSAL,
+                    HAS_TAIL_MASK,
+                    ACTUAL_N,
                 )
                 kv_buf_id, kv_phase = get_bufidx_phase(task_iter, 1)
+                kv_head = head // GQA_RATIO
 
                 tlx.barrier_wait(dv_fulls[kv_buf_id], kv_phase)
-                for slice_id in tl.static_range(2):
-                    dv_slice = tlx.local_slice(dv_tiles[kv_buf_id], [0, slice_id * 64], [128, 64])
-                    dv = tlx.local_load(dv_slice)
-                    tlx.async_descriptor_store_wait(1)
-                    tlx.local_store(sdv_store_buf[slice_id], dv.to(tl.bfloat16))
-                    tlx.async_descriptor_store(
-                        desc_dv, sdv_store_buf[slice_id], [batch, head, start_block_n, slice_id * 64]
-                    )
+                if GQA_RATIO > 1:
+                    for slice_id in tl.static_range(4):
+                        dv_slice = tlx.local_slice(dv_tiles[kv_buf_id], [0, slice_id * 32], [128, 32])
+                        dv = tlx.local_load(dv_slice)
+                        tlx.async_descriptor_store_wait(1)
+                        tlx.local_store(sdv_store_buf[slice_id & 1], dv)
+                        tlx.async_descriptor_store(
+                            desc_dv,
+                            sdv_store_buf[slice_id & 1],
+                            [batch, kv_head, start_block_n, slice_id * 32],
+                            store_reduce="add",
+                        )
+                else:
+                    for slice_id in tl.static_range(2):
+                        dv_slice = tlx.local_slice(dv_tiles[kv_buf_id], [0, slice_id * 64], [128, 64])
+                        dv = tlx.local_load(dv_slice)
+                        tlx.async_descriptor_store_wait(1)
+                        tlx.local_store(sdv_store_buf[slice_id], dv.to(tl.bfloat16))
+                        tlx.async_descriptor_store(
+                            desc_dv, sdv_store_buf[slice_id], [batch, head, start_block_n, slice_id * 64]
+                        )
                 tlx.barrier_arrive(dv_empties[kv_buf_id], 1, remote_cta_rank=0)
 
                 tlx.barrier_wait(dk_fulls[kv_buf_id], kv_phase)
                 tlx.barrier_wait(k_mma_done[kv_buf_id], kv_phase)
-                for slice_id in tl.static_range(2):
-                    dk_slice = tlx.local_slice(dk_tiles[kv_buf_id], [0, slice_id * 64], [128, 64])
-                    dk = tlx.local_load(dk_slice) * sm_scale
-                    tlx.async_descriptor_store_wait(1)
-                    tlx.local_store(sdk_store_buf[slice_id], dk.to(tl.bfloat16))
-                    tlx.async_descriptor_store(
-                        desc_dk, sdk_store_buf[slice_id], [batch, head, start_block_n, slice_id * 64]
-                    )
+                if GQA_RATIO > 1:
+                    for slice_id in tl.static_range(4):
+                        dk_slice = tlx.local_slice(dk_tiles[kv_buf_id], [0, slice_id * 32], [128, 32])
+                        dk = tlx.local_load(dk_slice) * sm_scale
+                        tlx.async_descriptor_store_wait(1)
+                        tlx.local_store(sdk_store_buf[slice_id & 1], dk)
+                        tlx.async_descriptor_store(
+                            desc_dk,
+                            sdk_store_buf[slice_id & 1],
+                            [batch, kv_head, start_block_n, slice_id * 32],
+                            store_reduce="add",
+                        )
+                else:
+                    for slice_id in tl.static_range(2):
+                        dk_slice = tlx.local_slice(dk_tiles[kv_buf_id], [0, slice_id * 64], [128, 64])
+                        dk = tlx.local_load(dk_slice) * sm_scale
+                        tlx.async_descriptor_store_wait(1)
+                        tlx.local_store(sdk_store_buf[slice_id], dk.to(tl.bfloat16))
+                        tlx.async_descriptor_store(
+                            desc_dk, sdk_store_buf[slice_id], [batch, head, start_block_n, slice_id * 64]
+                        )
                 tlx.async_descriptor_store_wait(0)
                 tlx.barrier_arrive(k_empties[kv_buf_id])
                 tlx.barrier_arrive(dk_empties[kv_buf_id], 1, remote_cta_rank=0)
@@ -1282,6 +1346,7 @@ def _bwd_2cta_unified_kernel(
                     d_empties,
                     cluster_cta_rank,
                     is_leader,
+                    GQA_RATIO,
                 )
                 phase_base += num_steps
 
@@ -1370,12 +1435,33 @@ def prepare_flash_tlx_bwd(
     sm_scale: float | None = None,
     sched_override: str = "auto",
     epilogue_override: tuple[int, int] | None = None,
+    safe_fallback: bool = False,
+    fail_mask: torch.Tensor | None = None,
 ):
-    """Pre-allocate outputs, scratch buffers, and all 10 TMA TensorDescriptors for prepared-launch benchmarking."""
-    B, N, H, D = q.shape
-    assert D == 128 and N % 512 == 0 and q.is_contiguous()
+    """Pre-allocate outputs, scratch buffers, and all 10 TMA TensorDescriptors for CUDA-Graph-safe backward.
+
+    Supports MHA & GQA/MQA (`H_q % H_kv == 0`), arbitrary sequence lengths `N`, and
+    zero-sync per-KV-head device-side sparse IEEE FP32 recovery when `safe_fallback=True`.
+    """
+    B, N, H_q, D = q.shape
+    B_k, N_k, H_kv, D_k = k.shape
+    assert B == B_k and N == N_k and D == D_k == 128 and H_q % H_kv == 0
+    assert k.shape == v.shape and q.shape == o.shape == do.shape
+    assert q.is_contiguous() and k.is_contiguous() and v.is_contiguous() and o.is_contiguous() and do.is_contiguous()
+    gqa_ratio = H_q // H_kv
+    needs_pad = (N % 512) != 0
+    N_pad = triton.cdiv(N, 512) * 512 if needs_pad else N
+
+    if safe_fallback:
+        fail_mask = fail_mask if fail_mask is not None else getattr(inv_l, "_tlx_fail_mask", None)
+        assert fail_mask is not None, (
+            "safe_fallback=True requires inv_l produced by flash_tlx_fwd(..., safe_fallback=True) "
+            "or an explicit fail_mask tensor of shape (B * H_kv,)"
+        )
+    use_recovery = safe_fallback and (fail_mask is not None)
+
     scale = (1.0 / math.sqrt(D)) if sm_scale is None else sm_scale
-    sched_mode, epilogue_subtile, dq_stage_count = _select_bwd_config(B, H, N, causal, sched_override)
+    sched_mode, epilogue_subtile, dq_stage_count = _select_bwd_config(B, H_q, N_pad, causal, sched_override)
     if epilogue_override is not None:
         epilogue_subtile, dq_stage_count = epilogue_override
 
@@ -1386,91 +1472,128 @@ def prepare_flash_tlx_bwd(
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)
     dv = torch.empty_like(v)
-    do_scaled = torch.empty_like(do)
-    delta = torch.empty((B, H, N), device=q.device, dtype=torch.float32)
+
+    if needs_pad:
+        q_buf = torch.zeros((B, N_pad, H_q, D), device=q.device, dtype=q.dtype)
+        k_buf = torch.zeros((B, N_pad, H_kv, D), device=k.device, dtype=k.dtype)
+        v_buf = torch.zeros((B, N_pad, H_kv, D), device=v.device, dtype=v.dtype)
+        o_buf = torch.zeros((B, N_pad, H_q, D), device=o.device, dtype=o.dtype)
+        do_buf = torch.zeros((B, N_pad, H_q, D), device=do.device, dtype=do.dtype)
+        inv_l_buf = torch.zeros((B, H_q, N_pad), device=q.device, dtype=torch.float32)
+        dq_buf = torch.empty_like(q_buf)
+        dk_buf = torch.empty_like(k_buf)
+        dv_buf = torch.empty_like(v_buf)
+    else:
+        q_buf, k_buf, v_buf, o_buf, do_buf, inv_l_buf = q, k, v, o, do, inv_l
+        dq_buf, dk_buf, dv_buf = dq, dk, dv
+
+    do_scaled = torch.empty_like(do_buf)
+    delta = torch.empty((B, H_q, N_pad), device=q.device, dtype=torch.float32)
+    rec_inv_l = do_scaled.view(torch.float32).reshape(-1)[: B * H_q * N_pad] if use_recovery else delta
+
+    if gqa_ratio > 1:
+        dk_acc = torch.empty((B, N_pad, H_kv, D), device=k.device, dtype=torch.float32)
+        dv_acc = torch.empty((B, N_pad, H_kv, D), device=v.device, dtype=torch.float32)
+    else:
+        dk_acc, dv_acc = dk_buf, dv_buf
 
     zero_dq = sched_mode != 0
-    qt = q.transpose(1, 2)
-    kt = k.transpose(1, 2)
-    vt = v.transpose(1, 2)
+    qt = q_buf.transpose(1, 2)
+    kt = k_buf.transpose(1, 2)
+    vt = v_buf.transpose(1, 2)
     do_s_t = do_scaled.transpose(1, 2)
-    dq_t = dq.transpose(1, 2)
-    dk_t = dk.transpose(1, 2)
-    dv_t = dv.transpose(1, 2)
+    dq_t = dq_buf.transpose(1, 2)
+    dk_t = dk_acc.transpose(1, 2)
+    dv_t = dv_acc.transpose(1, 2)
 
-    desc_shape = [B, H, N, 128]
-    desc_q = TensorDescriptor(qt, shape=desc_shape, strides=qt.stride(), block_shape=[1, 1, 128, 64])
-    desc_do = TensorDescriptor(do_s_t, shape=desc_shape, strides=do_s_t.stride(), block_shape=[1, 1, 128, 64])
-    desc_k = TensorDescriptor(kt, shape=desc_shape, strides=kt.stride(), block_shape=[1, 1, 128, 128])
-    desc_v = TensorDescriptor(vt, shape=desc_shape, strides=vt.stride(), block_shape=[1, 1, 128, 128])
-    desc_dk = TensorDescriptor(dk_t, shape=desc_shape, strides=dk_t.stride(), block_shape=[1, 1, 128, 64])
-    desc_dv = TensorDescriptor(dv_t, shape=desc_shape, strides=dv_t.stride(), block_shape=[1, 1, 128, 64])
-    desc_kt = TensorDescriptor(kt, shape=desc_shape, strides=kt.stride(), block_shape=[1, 1, 256, 64])
-    desc_qt = TensorDescriptor(qt, shape=desc_shape, strides=qt.stride(), block_shape=[1, 1, 64, 128])
-    desc_dot = TensorDescriptor(do_s_t, shape=desc_shape, strides=do_s_t.stride(), block_shape=[1, 1, 64, 128])
+    q_desc_shape = [B, H_q, N_pad, 128]
+    kv_desc_shape = [B, H_kv, N_pad, 128]
+    dkv_block_n = 32 if gqa_ratio > 1 else 64
+    desc_q = TensorDescriptor(qt, shape=q_desc_shape, strides=qt.stride(), block_shape=[1, 1, 128, 64])
+    desc_do = TensorDescriptor(do_s_t, shape=q_desc_shape, strides=do_s_t.stride(), block_shape=[1, 1, 128, 64])
+    desc_k = TensorDescriptor(kt, shape=kv_desc_shape, strides=kt.stride(), block_shape=[1, 1, 128, 128])
+    desc_v = TensorDescriptor(vt, shape=kv_desc_shape, strides=vt.stride(), block_shape=[1, 1, 128, 128])
+    desc_dk = TensorDescriptor(dk_t, shape=kv_desc_shape, strides=dk_t.stride(), block_shape=[1, 1, 128, dkv_block_n])
+    desc_dv = TensorDescriptor(dv_t, shape=kv_desc_shape, strides=dv_t.stride(), block_shape=[1, 1, 128, dkv_block_n])
+    desc_kt = TensorDescriptor(kt, shape=kv_desc_shape, strides=kt.stride(), block_shape=[1, 1, 256, 64])
+    desc_qt = TensorDescriptor(qt, shape=q_desc_shape, strides=qt.stride(), block_shape=[1, 1, 64, 128])
+    desc_dot = TensorDescriptor(do_s_t, shape=q_desc_shape, strides=do_s_t.stride(), block_shape=[1, 1, 64, 128])
 
     dq_slice = 128 // epilogue_subtile
-    dq_packed_shape = [B, H, 2, N, 64]
+    dq_packed_shape = [B, H_q, 2, N_pad, 64]
     dq_packed_strides = [dq_t.stride(0), dq_t.stride(1), 64, dq_t.stride(2), 1]
     desc_dq = TensorDescriptor(
         dq_t, shape=dq_packed_shape, strides=dq_packed_strides, block_shape=[1, 1, 2, 64, dq_slice]
     )
 
-    num_kv_pairs = N // 256
+    num_kv_pairs = N_pad // 256
     if sched_mode == 3:
-        grid = (num_kv_pairs * 2, H, B)
+        grid = (num_kv_pairs * 2, H_q, B)
     elif sched_mode == 0:
-        work_clusters = B * H
+        work_clusters = B * H_q
         full_c = min(max_clusters, work_clusters)
         waves = triton.cdiv(work_clusters, full_c)
         packed_c = triton.cdiv(work_clusters, waves)
         grid = (packed_c * 2,)
     elif sched_mode == 1:
-        work_clusters = B * H * num_kv_pairs
+        work_clusters = B * H_q * num_kv_pairs
         full_c = min(max_clusters, work_clusters)
         waves = triton.cdiv(work_clusters, full_c)
         packed_c = triton.cdiv(work_clusters, waves)
         grid = (packed_c * 2,)
     else:
-        pair_units = B * H * (num_kv_pairs // 2)
+        pair_units = B * H_q * (num_kv_pairs // 2)
         full_c = min(max_clusters, pair_units)
         waves = triton.cdiv(pair_units, full_c)
         packed_c = triton.cdiv(pair_units, waves)
         grid = (packed_c * 2,)
 
-    pre_grid = (N // 128, B * H)
-    pdel_grid = (1, B * H)
-    dvres_grid = (B * H,)
+    pre_grid = (N_pad // 128, B * H_q)
+    pdel_grid = (2 if gqa_ratio >= 8 else 1, B * H_q)
+    dvres_grid = (B * H_kv,)
+    rec_dq_grid = (min(sm_count, triton.cdiv(N, 32) * B * H_q),)
+    rec_dkv_grid = (min(sm_count, triton.cdiv(N, 32) * B * H_kv),)
 
     def _launch():
+        if needs_pad:
+            q_buf[:, :N].copy_(q)
+            k_buf[:, :N].copy_(k)
+            v_buf[:, :N].copy_(v)
+            o_buf[:, :N].copy_(o)
+            do_buf[:, :N].copy_(do)
+            inv_l_buf[:, :, :N].copy_(inv_l)
         _bwd_preprocess_bshd[pre_grid](
-            o,
-            do,
-            inv_l,
+            o_buf,
+            do_buf,
+            inv_l_buf,
             do_scaled,
             delta,
-            dq,
-            N_CTX=N,
-            N_HEAD=H,
+            dq_buf,
+            N_CTX=N_pad,
+            N_HEAD=H_q,
             HEAD_DIM=128,
             BLOCK_M=128,
             ZERO_DQ=zero_dq,
             CAUSAL_SKIP_PREFIX_ZERO=causal,
             num_warps=4,
         )
+        if gqa_ratio > 1:
+            dk_acc.zero_()
+            dv_acc.zero_()
         if causal:
             _bwd_prefix_delta_bshd[pdel_grid](
-                q,
-                k,
-                v,
+                q_buf,
+                k_buf,
+                v_buf,
                 do_scaled,
                 delta,
                 scale,
-                N_CTX=N,
-                N_HEAD=H,
+                N_CTX=N_pad,
+                N_HEAD=H_q,
                 HEAD_DIM=128,
                 BLOCK_M=64,
-                BLOCK_N=64,
+                BLOCK_N=128 if gqa_ratio >= 8 else 64,
+                GQA_RATIO=gqa_ratio,
                 num_warps=4,
             )
         _bwd_2cta_unified_kernel[grid](
@@ -1486,120 +1609,91 @@ def prepare_flash_tlx_bwd(
             desc_kt,
             desc_qt,
             desc_dot,
-            H=H,
+            H=H_q,
             Z=B,
-            N_CTX=N,
+            N_CTX=N_pad,
             CAUSAL=causal,
             SCHED_MODE=sched_mode,
             EPILOGUE_SUBTILE=epilogue_subtile,
             DQ_STAGE_COUNT=dq_stage_count,
+            GQA_RATIO=gqa_ratio,
+            HAS_TAIL_MASK=needs_pad,
+            ACTUAL_N=N,
             num_warps=8,
             num_stages=1,
             ctas_per_cga=(2, 1, 1),
         )
         if causal:
             _bwd_prefix_dv_residual_bshd[dvres_grid](
-                q,
-                k,
-                v,
-                do,
+                q_buf,
+                k_buf,
+                v_buf,
+                do_buf,
                 do_scaled,
-                inv_l,
+                inv_l_buf,
                 delta,
-                dv,
-                dk,
+                dv_acc,
+                dk_acc,
                 scale,
-                N_CTX=N,
-                N_HEAD=H,
+                N_CTX=N_pad,
+                N_HEAD=H_q,
                 HEAD_DIM=128,
-                PREFIX_N=32,
+                PREFIX_N=128 if gqa_ratio >= 8 else 32,
+                GQA_RATIO=gqa_ratio,
+                num_warps=4,
+                num_stages=1,
+            )
+        if gqa_ratio > 1:
+            dk_buf.copy_(dk_acc)
+            dv_buf.copy_(dv_acc)
+        if use_recovery:
+            _bwd_sparse_recovery_dq_delta_bshd[rec_dq_grid](
+                q_buf,
+                k_buf,
+                v_buf,
+                do_buf,
+                inv_l_buf,
+                rec_inv_l,
+                delta,
+                dq_buf,
+                fail_mask,
+                scale,
+                N,
+                N_pad,
+                B,
+                N_HEAD_Q=H_q,
+                N_HEAD_KV=H_kv,
+                HEAD_DIM=128,
+                CAUSAL=causal,
                 num_warps=4,
             )
+            _bwd_sparse_recovery_dkv_bshd[rec_dkv_grid](
+                q_buf,
+                k_buf,
+                v_buf,
+                do_buf,
+                inv_l_buf,
+                rec_inv_l,
+                delta,
+                dk_buf,
+                dv_buf,
+                fail_mask,
+                scale,
+                N,
+                N_pad,
+                B,
+                N_HEAD_Q=H_q,
+                N_HEAD_KV=H_kv,
+                HEAD_DIM=128,
+                CAUSAL=causal,
+                num_warps=4,
+            )
+        if needs_pad:
+            dq.copy_(dq_buf[:, :N])
+            dk.copy_(dk_buf[:, :N])
+            dv.copy_(dv_buf[:, :N])
 
     return _launch, dq, dk, dv
-
-
-def _exact_fp32_chunked_bwd_fallback(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    do: torch.Tensor,
-    causal: bool,
-    scale: float,
-    chunk: int = 512,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Self-contained exact TF32-disabled chunked FP32 backward fallback for out-of-gauge logits."""
-    prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
-    prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
-    torch.backends.cuda.matmul.allow_tf32 = False
-    torch.backends.cudnn.allow_tf32 = False
-    try:
-        B, N, H, D = q.shape
-        qf = q.transpose(1, 2).reshape(B * H, N, D).float()
-        kf = k.transpose(1, 2).reshape(B * H, N, D).float()
-        vf = v.transpose(1, 2).reshape(B * H, N, D).float()
-        dof = do.transpose(1, 2).reshape(B * H, N, D).float()
-
-        dq = torch.zeros_like(qf)
-        dk = torch.zeros_like(kf)
-        dv = torch.zeros_like(vf)
-        lse = torch.empty((B * H, N), device=q.device, dtype=torch.float32)
-
-        for qs in range(0, N, chunk):
-            qe = min(qs + chunk, N)
-            qb = qf[:, qs:qe, :]
-            m_i = torch.full((B * H, qe - qs), float("-inf"), device=q.device, dtype=torch.float32)
-            l_i = torch.zeros((B * H, qe - qs), device=q.device, dtype=torch.float32)
-            k_limit = qe if causal else N
-            q_idx = torch.arange(qs, qe, device=q.device)[:, None]
-            for ks in range(0, k_limit, chunk):
-                ke = min(ks + chunk, k_limit)
-                s = torch.bmm(qb, kf[:, ks:ke, :].transpose(1, 2)) * scale
-                if causal and ke > qs:
-                    s = s.masked_fill(torch.arange(ks, ke, device=q.device)[None, :] > q_idx, float("-inf"))
-                m_new = torch.maximum(m_i, s.max(dim=-1).values)
-                l_i = l_i * torch.exp(m_i - m_new) + torch.exp(s - m_new.unsqueeze(-1)).sum(dim=-1)
-                m_i = m_new
-            lse[:, qs:qe] = m_i + torch.log(l_i)
-
-        for qs in range(0, N, chunk):
-            qe = min(qs + chunk, N)
-            qb = qf[:, qs:qe, :]
-            dob = dof[:, qs:qe, :]
-            lseb = lse[:, qs:qe].unsqueeze(-1)
-            k_limit = qe if causal else N
-            q_idx = torch.arange(qs, qe, device=q.device)[:, None]
-            d_i = torch.zeros((B * H, qe - qs), device=q.device, dtype=torch.float32)
-            for ks in range(0, k_limit, chunk):
-                ke = min(ks + chunk, k_limit)
-                s = torch.bmm(qb, kf[:, ks:ke, :].transpose(1, 2)) * scale
-                if causal and ke > qs:
-                    s = s.masked_fill(torch.arange(ks, ke, device=q.device)[None, :] > q_idx, float("-inf"))
-                p = torch.exp(s - lseb)
-                dp = torch.bmm(dob, vf[:, ks:ke, :].transpose(1, 2))
-                d_i += (p * dp).sum(dim=-1)
-            for ks in range(0, k_limit, chunk):
-                ke = min(ks + chunk, k_limit)
-                kb = kf[:, ks:ke, :]
-                vb = vf[:, ks:ke, :]
-                s = torch.bmm(qb, kb.transpose(1, 2)) * scale
-                if causal and ke > qs:
-                    s = s.masked_fill(torch.arange(ks, ke, device=q.device)[None, :] > q_idx, float("-inf"))
-                p = torch.exp(s - lseb)
-                dv[:, ks:ke, :] += torch.bmm(p.transpose(1, 2), dob)
-                dp = torch.bmm(dob, vb.transpose(1, 2))
-                ds = p * (dp - d_i.unsqueeze(-1)) * scale
-                dq[:, qs:qe, :] += torch.bmm(ds, kb)
-                dk[:, ks:ke, :] += torch.bmm(ds.transpose(1, 2), qb)
-
-        return (
-            dq.reshape(B, H, N, D).transpose(1, 2).to(q.dtype).contiguous(),
-            dk.reshape(B, H, N, D).transpose(1, 2).to(k.dtype).contiguous(),
-            dv.reshape(B, H, N, D).transpose(1, 2).to(v.dtype).contiguous(),
-        )
-    finally:
-        torch.backends.cuda.matmul.allow_tf32 = prev_matmul_tf32
-        torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
 
 
 def flash_tlx_bwd(
@@ -1614,12 +1708,9 @@ def flash_tlx_bwd(
     sched_override: str = "auto",
     epilogue_override: tuple[int, int] | None = None,
     safe_fallback: bool = False,
+    fail_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Unified 2-CTA TLX backward pass for [B, N, H, d] BSHD tensors."""
-    if safe_fallback and float(inv_l.view(-1)[0].item()) < 0.0:
-        # Forward tripped out-of-gauge certificate -> exact chunked FP32 online-softmax backward fallback
-        scale = (1.0 / math.sqrt(q.shape[-1])) if sm_scale is None else sm_scale
-        return _exact_fp32_chunked_bwd_fallback(q, k, v, do, causal=causal, scale=scale)
+    """Unified 2-CTA TLX backward pass for [B, N, H_q/H_kv, d] BSHD tensors (zero CPU sync)."""
     launch, dq, dk, dv = prepare_flash_tlx_bwd(
         q,
         k,
@@ -1631,6 +1722,8 @@ def flash_tlx_bwd(
         sm_scale=sm_scale,
         sched_override=sched_override,
         epilogue_override=epilogue_override,
+        safe_fallback=safe_fallback,
+        fail_mask=fail_mask,
     )
     launch()
     return dq, dk, dv

@@ -520,6 +520,46 @@ def make_tlx2610_prepared_provider():
     }
 
 
+def make_cudnn_provider():
+    """NVIDIA cuDNN 9.x Blackwell FlashAttention via PyTorch SDPA (`SDPBackend.CUDNN_ATTENTION`)."""
+    import torch.nn.functional as F
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    def prepare_fwd(q, k, v, causal: bool):
+        qt = q.transpose(1, 2)
+        kt = k.transpose(1, 2)
+        vt = v.transpose(1, 2)
+        gqa = q.shape[2] != k.shape[2]
+
+        def _fwd():
+            with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
+                return F.scaled_dot_product_attention(qt, kt, vt, is_causal=causal, enable_gqa=gqa)
+
+        return _fwd
+
+    def prepare_bwd(q, k, v, do, causal: bool):
+        qt = q.transpose(1, 2).detach().requires_grad_(True)
+        kt = k.transpose(1, 2).detach().requires_grad_(True)
+        vt = v.transpose(1, 2).detach().requires_grad_(True)
+        dot = do.transpose(1, 2)
+        gqa = q.shape[2] != k.shape[2]
+        with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
+            out = F.scaled_dot_product_attention(qt, kt, vt, is_causal=causal, enable_gqa=gqa)
+
+        def _bwd():
+            qt.grad = kt.grad = vt.grad = None
+            with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
+                out.backward(dot, retain_graph=True)
+
+        return _bwd
+
+    return {
+        "name": "cudnn",
+        "prepare_fwd": prepare_fwd,
+        "prepare_bwd": prepare_bwd,
+    }
+
+
 def make_sdpa_provider():
     """Fallback cuDNN / PyTorch SDPA provider (for sanity comparison)."""
     import torch.nn.functional as F

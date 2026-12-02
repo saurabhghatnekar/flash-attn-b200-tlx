@@ -37,6 +37,8 @@ from triton.language.extra.subtile_ops import _join_n_2D, _split_n_2D
 from triton.language.extra.tlx.warp_spec import get_bufidx_phase
 from triton.tools.tensor_descriptor import TensorDescriptor
 
+from kernels.flash_tlx_recovery import _fwd_sparse_recovery_bshd
+
 
 # ---------------------------------------------------------------------------
 # Low-level PTX primitives (packed BF16 exp2 + dual packed BF16 row sum)
@@ -84,15 +86,14 @@ def _s2_exp2_bf16_clamped(x, a2, b2m, _semantic=None):
         """
         {
             .reg .b64 ra, rb, rc, rd;
-            .reg .b32 v0, v1, pk, uu, mk, c0, lim;
+            .reg .b32 v0, v1, pk, uu, mk, c0;
             mov.b64 ra, { $1, $2 };
             mov.b64 rb, { $3, $4 };
             mov.b64 rc, { $5, $6 };
             fma.rn.f32x2 rd, ra, rb, rc;
             mov.b64 { v0, v1 }, rd;
-            mov.b32 lim, 0x4b407b00;
-            min.f32 v0, v0, lim;
-            min.f32 v1, v1, lim;
+            min.f32 v0, v0, 0f4b407b00;
+            min.f32 v1, v1, 0f4b407b00;
             prmt.b32 pk, v0, v1, 0x5410;
             mov.b32 mk, 0x00400040;
             add.s16x2 uu, pk, mk;
@@ -214,6 +215,7 @@ def _decode_fwd_2cta_tile(
     CAUSAL: tl.constexpr,
     LAYOUT_BSHD: tl.constexpr,
     HEAD_DIM: tl.constexpr,
+    GQA_RATIO: tl.constexpr = 1,
 ):
     if CAUSAL:
         pair_idx = tile_id // 2
@@ -233,13 +235,15 @@ def _decode_fwd_2cta_tile(
     if LAYOUT_BSHD:
         qo_offset_y = off_z * N_CTX + start_m * 512
         kv_offset_y = off_z * N_CTX
-        offset_x = off_h * HEAD_DIM
+        q_offset_x = off_h * HEAD_DIM
+        kv_offset_x = (off_h // GQA_RATIO) * HEAD_DIM
     else:
         base_y = off_hz * N_CTX
         qo_offset_y = base_y + start_m * 512
-        kv_offset_y = base_y
-        offset_x = 0
-    return start_m, off_hz, hi, qo_offset_y, kv_offset_y, offset_x
+        kv_offset_y = (off_hz // GQA_RATIO) * N_CTX
+        q_offset_x = 0
+        kv_offset_x = 0
+    return start_m, off_hz, hi, qo_offset_y, kv_offset_y, q_offset_x, kv_offset_x
 
 
 @triton.jit
@@ -250,6 +254,7 @@ def _decode_fwd_1cta_causal_tile(
     NUM_PID_M: tl.constexpr,
     LAYOUT_BSHD: tl.constexpr,
     HEAD_DIM: tl.constexpr,
+    GQA_RATIO: tl.constexpr = 1,
 ):
     pair_idx = tile_id // 2
     half_bit = tile_id & 1
@@ -263,13 +268,15 @@ def _decode_fwd_1cta_causal_tile(
     if LAYOUT_BSHD:
         qo_offset_y = off_z * N_CTX + start_m * 256
         kv_offset_y = off_z * N_CTX
-        offset_x = off_h * HEAD_DIM
+        q_offset_x = off_h * HEAD_DIM
+        kv_offset_x = (off_h // GQA_RATIO) * HEAD_DIM
     else:
         base_y = off_hz * N_CTX
         qo_offset_y = base_y + start_m * 256
-        kv_offset_y = base_y
-        offset_x = 0
-    return start_m, off_hz, hi, qo_offset_y, kv_offset_y, offset_x
+        kv_offset_y = (off_hz // GQA_RATIO) * N_CTX
+        q_offset_x = 0
+        kv_offset_x = 0
+    return start_m, off_hz, hi, qo_offset_y, kv_offset_y, q_offset_x, kv_offset_x
 
 
 # ---------------------------------------------------------------------------
@@ -535,6 +542,12 @@ def _finalize_group_o(
     GAUGE_FLAG=None,
     CHECK_GAUGE: tl.constexpr = False,
     OVERLAP_SO_SQ: tl.constexpr = False,
+    GQA_RATIO: tl.constexpr = 1,
+    HAS_TAIL_MASK: tl.constexpr = False,
+    ACTUAL_N=0,
+    NUM_KV_HEADS: tl.constexpr = 0,
+    CAUSAL: tl.constexpr = False,
+    STRICT_GAUGE: tl.constexpr = False,
 ):
     if ARRIVE_QK_EMPTY:
         if USE_2CTA:
@@ -546,7 +559,20 @@ def _finalize_group_o(
     inv_l = 1.0 / l_i
     scale = inv_l[:, None]
     if CHECK_GAUGE:
+        # Dynamic-range certificate (default for real LLM training): catches overflow, underflow,
+        # spikes, and NaN/Inf while tolerating benign BOS attention sinks / induction heads (l_i << 1e6).
         bad_rows = ~((l_i > 1e-7) & (l_i < 1e6))
+        if STRICT_GAUGE:
+            # Strict Theorem 4 dimensionless mean-weight guard: additionally catches mild variance
+            # inflation (sigma_qk >= 1.5x) and moderate negative shifts (mu <= -8) for 1e-2 allclose.
+            if CAUSAL:
+                n_keys = (offs_m + 1).to(tl.float32)
+            else:
+                n_keys = tl.full([128], ACTUAL_N if HAS_TAIL_MASK else N_CTX, dtype=tl.float32)
+            avg_p = l_i / n_keys
+            bad_rows |= (n_keys >= 128.0) & (~((avg_p > 0.005) & (avg_p < 0.65)))
+        if HAS_TAIL_MASK:
+            bad_rows = bad_rows & (offs_m < ACTUAL_N)
     if O_HALF_SMEM:
         for slice_id in tl.static_range(0, 2):
             slice_cnt = tile_count * 2 + slice_id
@@ -555,7 +581,11 @@ def _finalize_group_o(
             subslice = tlx.subslice(acc_tiles[cid], 64 * slice_id, 64)
             acc = tlx.local_load(subslice)
             if CHECK_GAUGE:
-                bad_rows |= ~(tl.max(tl.abs(acc), axis=1) < 1e20)
+                # Row sum propagates any NaN or Inf without materializing a 2D int32 tensor (zero register spills!)
+                acc_bad = ~(tl.abs(tl.sum(acc, axis=1)) < 1e20)
+                if HAS_TAIL_MASK:
+                    acc_bad = acc_bad & (offs_m < ACTUAL_N)
+                bad_rows |= acc_bad
             acc = _mul_f32x2(acc, scale).to(tl.bfloat16)
             tlx.local_store(o_tiles[cid], acc)
             tlx.fence("async_shared")
@@ -567,7 +597,10 @@ def _finalize_group_o(
             subslice = tlx.subslice(acc_tiles[cid], 64 * slice_id, 64)
             acc = tlx.local_load(subslice)
             if CHECK_GAUGE:
-                bad_rows |= ~(tl.max(tl.abs(acc), axis=1) < 1e20)
+                acc_bad = ~(tl.abs(tl.sum(acc, axis=1)) < 1e20)
+                if HAS_TAIL_MASK:
+                    acc_bad = acc_bad & (offs_m < ACTUAL_N)
+                bad_rows |= acc_bad
             acc = _mul_f32x2(acc, scale).to(tl.bfloat16)
             subslice_o = tlx.local_slice(o_tiles[cid], [0, 64 * slice_id], [128, 64])
             tlx.local_store(subslice_o, acc)
@@ -575,7 +608,8 @@ def _finalize_group_o(
         tlx.barrier_arrive(o_fulls[cid])
     if CHECK_GAUGE:
         if tl.sum(bad_rows.to(tl.int32), axis=0) != 0:
-            tl.store(GAUGE_FLAG, 1)
+            tl.store(GAUGE_FLAG + (off_hz // GQA_RATIO), 1)
+            tl.store(GAUGE_FLAG + NUM_KV_HEADS, 1)
     tl.store(M + off_hz * N_CTX + offs_m, inv_l)
 
 
@@ -856,6 +890,10 @@ def _fwd_2cta_persistent_kernel(
     NO_PREFIX_EX2: tl.constexpr = False,
     AUX_REGS: tl.constexpr = 24,
     SWAP_Q1_V0: tl.constexpr = False,
+    GQA_RATIO: tl.constexpr = 1,
+    HAS_TAIL_MASK: tl.constexpr = False,
+    ACTUAL_N=0,
+    STRICT_GAUGE: tl.constexpr = False,
 ):
     tl.static_assert(HEAD_DIM == 128)
     tl.static_assert(N_CTX % 512 == 0)
@@ -929,19 +967,37 @@ def _fwd_2cta_persistent_kernel(
                     tile_id = pair_id * 2 + (tile_count & 1)
                 else:
                     tile_id = cluster_id + tile_count * num_clusters
-                start_m, off_hz, _, _, _, _ = _decode_fwd_2cta_tile(
-                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM
+                start_m, off_hz, _, _, _, _, _ = _decode_fwd_2cta_tile(
+                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                 )
                 offs_m = start_m * 512 + cluster_cta_rank * 128 + tl.arange(0, 128)
                 l_i = tl.zeros([128], dtype=tl.float32)
                 if not CAUSAL:
-                    for _ in tl.range(0, N_CTX, 128):
-                        _, ph = get_bufidx_phase(accum_cnt_qk, 1)
-                        l_i = _softmax_block_unmasked(
-                            qk_fulls[0], qk_tiles[0], p_fulls[0], p_fulls[1], p_fulls[2], p_tiles[0], p_tiles[1],
-                            ph, qk_scale, l_i, USE_DUAL_SUM, True, CHECK_GAUGE,
-                        )
-                        accum_cnt_qk += 1
+                    if HAS_TAIL_MASK:
+                        tail_start = (ACTUAL_N // 128) * 128
+                        offs_tail = tl.full([128], ACTUAL_N - 1, dtype=tl.int32)
+                        for _ in tl.range(0, tail_start, 128):
+                            _, ph = get_bufidx_phase(accum_cnt_qk, 1)
+                            l_i = _softmax_block_unmasked(
+                                qk_fulls[0], qk_tiles[0], p_fulls[0], p_fulls[1], p_fulls[2], p_tiles[0], p_tiles[1],
+                                ph, qk_scale, l_i, USE_DUAL_SUM, True, CHECK_GAUGE,
+                            )
+                            accum_cnt_qk += 1
+                        for k_start in tl.range(tail_start, N_CTX, 128):
+                            _, ph = get_bufidx_phase(accum_cnt_qk, 1)
+                            l_i = _softmax_block_causal_diag(
+                                qk_fulls[0], qk_tiles[0], p_fulls[0], p_fulls[1], p_fulls[2], p_tiles[0], p_tiles[1],
+                                ph, qk_scale, offs_tail, k_start, l_i, USE_DUAL_SUM, True, EXACT_PREFIX_EXP=False, CHECK_GAUGE=CHECK_GAUGE,
+                            )
+                            accum_cnt_qk += 1
+                    else:
+                        for _ in tl.range(0, N_CTX, 128):
+                            _, ph = get_bufidx_phase(accum_cnt_qk, 1)
+                            l_i = _softmax_block_unmasked(
+                                qk_fulls[0], qk_tiles[0], p_fulls[0], p_fulls[1], p_fulls[2], p_tiles[0], p_tiles[1],
+                                ph, qk_scale, l_i, USE_DUAL_SUM, True, CHECK_GAUGE,
+                            )
+                            accum_cnt_qk += 1
                 else:
                     diag_start = start_m * 512
                     for _ in tl.range(0, diag_start, 128):
@@ -982,6 +1038,8 @@ def _fwd_2cta_persistent_kernel(
                     0, tile_count, l_i, M, off_hz, offs_m, N_CTX,
                     acc_empties, acc_tiles, qk_empties, o_empties, o_fulls, o_tiles, O_HALF_SMEM, True,
                     GAUGE_FLAG=GAUGE_FLAG, CHECK_GAUGE=CHECK_GAUGE,
+                    GQA_RATIO=GQA_RATIO, HAS_TAIL_MASK=HAS_TAIL_MASK, ACTUAL_N=ACTUAL_N,
+                    NUM_KV_HEADS=(Z * H) // GQA_RATIO, CAUSAL=CAUSAL, STRICT_GAUGE=STRICT_GAUGE,
                 )
             tlx.barrier_wait(ws_done[0], 0)
 
@@ -994,23 +1052,43 @@ def _fwd_2cta_persistent_kernel(
                     tile_id = pair_id * 2 + (tile_count & 1)
                 else:
                     tile_id = cluster_id + tile_count * num_clusters
-                start_m, off_hz, _, _, _, _ = _decode_fwd_2cta_tile(
-                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM
+                start_m, off_hz, _, _, _, _, _ = _decode_fwd_2cta_tile(
+                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                 )
                 offs_m = start_m * 512 + (2 + cluster_cta_rank) * 128 + tl.arange(0, 128)
                 l_i = tl.zeros([128], dtype=tl.float32)
                 if not CAUSAL:
-                    for _ in tl.range(0, N_CTX, 128):
-                        _, ph = get_bufidx_phase(accum_cnt_qk, 1)
-                        l_i = _softmax_block_unmasked(
-                            qk_fulls[1], qk_tiles[1], p_fulls[3], p_fulls[4], p_fulls[5], p_tiles[2], p_tiles[3],
-                            ph, qk_scale, l_i, USE_DUAL_SUM, True, CHECK_GAUGE,
-                        )
-                        accum_cnt_qk += 1
+                    if HAS_TAIL_MASK:
+                        tail_start = (ACTUAL_N // 128) * 128
+                        offs_tail = tl.full([128], ACTUAL_N - 1, dtype=tl.int32)
+                        for _ in tl.range(0, tail_start, 128):
+                            _, ph = get_bufidx_phase(accum_cnt_qk, 1)
+                            l_i = _softmax_block_unmasked(
+                                qk_fulls[1], qk_tiles[1], p_fulls[3], p_fulls[4], p_fulls[5], p_tiles[2], p_tiles[3],
+                                ph, qk_scale, l_i, USE_DUAL_SUM, True, CHECK_GAUGE,
+                            )
+                            accum_cnt_qk += 1
+                        for k_start in tl.range(tail_start, N_CTX, 128):
+                            _, ph = get_bufidx_phase(accum_cnt_qk, 1)
+                            l_i = _softmax_block_causal_diag(
+                                qk_fulls[1], qk_tiles[1], p_fulls[3], p_fulls[4], p_fulls[5], p_tiles[2], p_tiles[3],
+                                ph, qk_scale, offs_tail, k_start, l_i, USE_DUAL_SUM, True, EXACT_PREFIX_EXP=False, CHECK_GAUGE=CHECK_GAUGE,
+                            )
+                            accum_cnt_qk += 1
+                    else:
+                        for _ in tl.range(0, N_CTX, 128):
+                            _, ph = get_bufidx_phase(accum_cnt_qk, 1)
+                            l_i = _softmax_block_unmasked(
+                                qk_fulls[1], qk_tiles[1], p_fulls[3], p_fulls[4], p_fulls[5], p_tiles[2], p_tiles[3],
+                                ph, qk_scale, l_i, USE_DUAL_SUM, True, CHECK_GAUGE,
+                            )
+                            accum_cnt_qk += 1
                     _finalize_group_o(
                         1, tile_count, l_i, M, off_hz, offs_m, N_CTX,
                         acc_empties, acc_tiles, qk_empties, o_empties, o_fulls, o_tiles, O_HALF_SMEM, True,
                         GAUGE_FLAG=GAUGE_FLAG, CHECK_GAUGE=CHECK_GAUGE,
+                        GQA_RATIO=GQA_RATIO, HAS_TAIL_MASK=HAS_TAIL_MASK, ACTUAL_N=ACTUAL_N,
+                        NUM_KV_HEADS=(Z * H) // GQA_RATIO, CAUSAL=False, STRICT_GAUGE=STRICT_GAUGE,
                     )
                 else:
                     diag_start = start_m * 512
@@ -1042,6 +1120,8 @@ def _fwd_2cta_persistent_kernel(
                         1, tile_count, l_i, M, off_hz, offs_m, N_CTX,
                         acc_empties, acc_tiles, qk_empties, o_empties, o_fulls, o_tiles, O_HALF_SMEM, True,
                         ARRIVE_QK_EMPTY=False, GAUGE_FLAG=GAUGE_FLAG, CHECK_GAUGE=CHECK_GAUGE,
+                        GQA_RATIO=GQA_RATIO, HAS_TAIL_MASK=HAS_TAIL_MASK, ACTUAL_N=ACTUAL_N,
+                        NUM_KV_HEADS=(Z * H) // GQA_RATIO, CAUSAL=True, STRICT_GAUGE=STRICT_GAUGE,
                     )
             tlx.barrier_arrive(ws_done[0])
 
@@ -1056,8 +1136,8 @@ def _fwd_2cta_persistent_kernel(
                     tile_id = pair_id * 2 + (tile_count & 1)
                 else:
                     tile_id = cluster_id + tile_count * num_clusters
-                _, _, hi, _, _, _ = _decode_fwd_2cta_tile(
-                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM
+                _, _, hi, _, _, _, _ = _decode_fwd_2cta_tile(
+                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                 )
                 if is_leader:
                     accum_cnt_kv, accum_cnt_qk_h, accum_cnt_qk_l = _mma_tile_2cta(
@@ -1099,8 +1179,8 @@ def _fwd_2cta_persistent_kernel(
                     tile_id = pair_id * 2 + (tile_count & 1)
                 else:
                     tile_id = cluster_id + tile_count * num_clusters
-                _, _, hi, _, kv_offset_y, offset_x = _decode_fwd_2cta_tile(
-                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM
+                _, _, hi, _, kv_offset_y, _, kv_offset_x = _decode_fwd_2cta_tile(
+                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                 )
                 buf, phase = get_bufidx_phase(accum_cnt_k, NUM_BUFFERS_KV)
                 tlx.barrier_wait(k_empties[buf], phase ^ 1)
@@ -1109,7 +1189,7 @@ def _fwd_2cta_persistent_kernel(
                 tlx.async_descriptor_load(
                     desc_k,
                     k_tiles[buf],
-                    [kv_offset_y + cluster_cta_rank * 64, offset_x],
+                    [kv_offset_y + cluster_cta_rank * 64, kv_offset_x],
                     k_fulls[buf],
                     two_ctas=True,
                 )
@@ -1126,8 +1206,8 @@ def _fwd_2cta_persistent_kernel(
                     tile_id = pair_id * 2 + (tile_count & 1)
                 else:
                     tile_id = cluster_id + tile_count * num_clusters
-                _, _, hi, qo_offset_y, kv_offset_y, offset_x = _decode_fwd_2cta_tile(
-                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM
+                _, _, hi, qo_offset_y, kv_offset_y, q_offset_x, kv_offset_x = _decode_fwd_2cta_tile(
+                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                 )
                 _, q_phase = get_bufidx_phase(tile_count, 1)
                 if SWAP_Q1_V0:
@@ -1136,20 +1216,20 @@ def _fwd_2cta_persistent_kernel(
                     if cluster_cta_rank == 0:
                         tlx.barrier_expect_bytes(q_fulls[0], 2 * 128 * 128 * 2)
                     tlx.async_descriptor_load(
-                        desc_q, q_tiles[0], [qo_offset_y + cluster_cta_rank * 128, offset_x], q_fulls[0], two_ctas=True
+                        desc_q, q_tiles[0], [qo_offset_y + cluster_cta_rank * 128, q_offset_x], q_fulls[0], two_ctas=True
                     )
                     buf, phase = get_bufidx_phase(accum_cnt_kv, NUM_BUFFERS_KV)
                     tlx.barrier_wait(v_empties[buf], phase ^ 1)
                     if cluster_cta_rank == 0:
                         tlx.barrier_expect_bytes(v_fulls[buf], 2 * 128 * 128)
                     tlx.async_descriptor_load(
-                        desc_v, v_tiles[buf], [kv_offset_y, offset_x + cluster_cta_rank * 64], v_fulls[buf], two_ctas=True
+                        desc_v, v_tiles[buf], [kv_offset_y, kv_offset_x + cluster_cta_rank * 64], v_fulls[buf], two_ctas=True
                     )
                     tlx.barrier_wait(q_empties[1], q_phase ^ 1)
                     if cluster_cta_rank == 0:
                         tlx.barrier_expect_bytes(q_fulls[1], 2 * 128 * 128 * 2)
                     tlx.async_descriptor_load(
-                        desc_q, q_tiles[1], [qo_offset_y + (2 + cluster_cta_rank) * 128, offset_x], q_fulls[1], two_ctas=True
+                        desc_q, q_tiles[1], [qo_offset_y + (2 + cluster_cta_rank) * 128, q_offset_x], q_fulls[1], two_ctas=True
                     )
                 else:
                     for group_id in tl.static_range(0, 2):
@@ -1159,7 +1239,7 @@ def _fwd_2cta_persistent_kernel(
                         tlx.async_descriptor_load(
                             desc_q,
                             q_tiles[group_id],
-                            [qo_offset_y + (group_id * 2 + cluster_cta_rank) * 128, offset_x],
+                            [qo_offset_y + (group_id * 2 + cluster_cta_rank) * 128, q_offset_x],
                             q_fulls[group_id],
                             two_ctas=True,
                         )
@@ -1171,7 +1251,7 @@ def _fwd_2cta_persistent_kernel(
                     tlx.async_descriptor_load(
                         desc_v,
                         v_tiles[buf],
-                        [kv_offset_y, offset_x + cluster_cta_rank * 64],
+                        [kv_offset_y, kv_offset_x + cluster_cta_rank * 64],
                         v_fulls[buf],
                         two_ctas=True,
                     )
@@ -1188,14 +1268,14 @@ def _fwd_2cta_persistent_kernel(
                     tlx.async_descriptor_load(
                         desc_k,
                         k_tiles[buf],
-                        [kv_offset_y + cluster_cta_rank * 64, offset_x],
+                        [kv_offset_y + cluster_cta_rank * 64, kv_offset_x],
                         k_fulls[buf],
                         two_ctas=True,
                     )
                     tlx.async_descriptor_load(
                         desc_v,
                         v_tiles[buf],
-                        [kv_offset_y, offset_x + cluster_cta_rank * 64],
+                        [kv_offset_y, kv_offset_x + cluster_cta_rank * 64],
                         v_fulls[buf],
                         two_ctas=True,
                     )
@@ -1212,8 +1292,8 @@ def _fwd_2cta_persistent_kernel(
                     tile_id = pair_id * 2 + (tile_count & 1)
                 else:
                     tile_id = cluster_id + tile_count * num_clusters
-                _, _, _, qo_offset_y, _, offset_x = _decode_fwd_2cta_tile(
-                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM
+                _, _, _, qo_offset_y, _, q_offset_x, _ = _decode_fwd_2cta_tile(
+                    tile_id, H, N_CTX, NUM_PID_M, CAUSAL, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                 )
                 if O_HALF_SMEM:
                     for cid in tl.static_range(0, 2):
@@ -1226,7 +1306,7 @@ def _fwd_2cta_persistent_kernel(
                             tlx.async_descriptor_store(
                                 desc_o,
                                 o_tiles[cid],
-                                [qo_y_split, offset_x + slice_id * 64],
+                                [qo_y_split, q_offset_x + slice_id * 64],
                                 eviction_policy="evict_first",
                             )
                             tlx.async_descriptor_store_wait(0)
@@ -1240,7 +1320,7 @@ def _fwd_2cta_persistent_kernel(
                         tlx.async_descriptor_store(
                             desc_o,
                             o_tiles[cid],
-                            [qo_y_split, offset_x],
+                            [qo_y_split, q_offset_x],
                             eviction_policy="evict_first",
                         )
                     tlx.async_descriptor_store_wait(1)
@@ -1266,13 +1346,11 @@ def _decode_fwd_1cta_lpt_tile(
     LAYOUT_BSHD: tl.constexpr,
     HEAD_DIM: tl.constexpr,
     LPT_GROUP_H: tl.constexpr = 0,
+    GQA_RATIO: tl.constexpr = 1,
 ):
     """Longest-Processing-Time-first (start_m descending) tile decode for Hardware CLC."""
     ZH: tl.constexpr = Z * H
     if LPT_GROUP_H > 0:
-        # L2-friendly grouped LPT: groups of LPT_GROUP_H heads run start_m=NUM_PID_M-1..0
-        # Wait: keep global LPT on final tail by grouping heads inside each start_m!
-        # Better: pure global LPT when LPT_GROUP_H==0, or head-grouped LPT when LPT_GROUP_H>0
         tiles_per_grp: tl.constexpr = NUM_PID_M * LPT_GROUP_H
         grp = tile_id // tiles_per_grp
         rem = tile_id % tiles_per_grp
@@ -1289,13 +1367,15 @@ def _decode_fwd_1cta_lpt_tile(
     if LAYOUT_BSHD:
         qo_offset_y = off_z * N_CTX + start_m * 256
         kv_offset_y = off_z * N_CTX
-        offset_x = off_h * HEAD_DIM
+        q_offset_x = off_h * HEAD_DIM
+        kv_offset_x = (off_h // GQA_RATIO) * HEAD_DIM
     else:
         base_y = off_hz * N_CTX
         qo_offset_y = base_y + start_m * 256
-        kv_offset_y = base_y
-        offset_x = 0
-    return start_m, off_hz, hi, qo_offset_y, kv_offset_y, offset_x
+        kv_offset_y = (off_hz // GQA_RATIO) * N_CTX
+        q_offset_x = 0
+        kv_offset_x = 0
+    return start_m, off_hz, hi, qo_offset_y, kv_offset_y, q_offset_x, kv_offset_x
 
 
 @triton.jit
@@ -1323,6 +1403,10 @@ def _fwd_1cta_causal_persistent_kernel(
     USE_CLC_LPT: tl.constexpr = False,
     LPT_GROUP_H: tl.constexpr = 0,
     EXACT_H_ONLY: tl.constexpr = False,
+    GQA_RATIO: tl.constexpr = 1,
+    HAS_TAIL_MASK: tl.constexpr = False,
+    ACTUAL_N=0,
+    STRICT_GAUGE: tl.constexpr = False,
 ):
     """1-CTA BLOCK_M=256, BLOCK_N=128 fixed-shift packed BF16 causal forward."""
     tl.static_assert(HEAD_DIM == 128)
@@ -1397,14 +1481,14 @@ def _fwd_1cta_causal_persistent_kernel(
                 if USE_CLC_LPT:
                     tlx.clc_producer(clc_context, clc_phase_producer)
                     clc_phase_producer ^= 1
-                    start_m, off_hz, _, _, _, _ = _decode_fwd_1cta_lpt_tile(
-                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H
+                    start_m, off_hz, _, _, _, _, _ = _decode_fwd_1cta_lpt_tile(
+                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H, GQA_RATIO
                     )
                 else:
                     pair_id = cta_id + (tile_count // 2) * num_ctas
                     cur_tid = pair_id * 2 + (tile_count & 1)
-                    start_m, off_hz, _, _, _, _ = _decode_fwd_1cta_causal_tile(
-                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM
+                    start_m, off_hz, _, _, _, _, _ = _decode_fwd_1cta_causal_tile(
+                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                     )
                 offs_m = start_m * 256 + tl.arange(0, 128)
                 l_i = tl.zeros([128], dtype=tl.float32)
@@ -1440,6 +1524,8 @@ def _fwd_1cta_causal_persistent_kernel(
                     q_empties if OVERLAP_SO_SQ else o_empties,
                     o_fulls, o_tiles, False if OVERLAP_SO_SQ else O_HALF_SMEM, False,
                     GAUGE_FLAG=GAUGE_FLAG, CHECK_GAUGE=CHECK_GAUGE, OVERLAP_SO_SQ=OVERLAP_SO_SQ,
+                    GQA_RATIO=GQA_RATIO, HAS_TAIL_MASK=HAS_TAIL_MASK, ACTUAL_N=ACTUAL_N,
+                    NUM_KV_HEADS=(Z * H) // GQA_RATIO, CAUSAL=True, STRICT_GAUGE=STRICT_GAUGE,
                 )
                 tile_count += 1
                 if USE_CLC_LPT:
@@ -1457,14 +1543,14 @@ def _fwd_1cta_causal_persistent_kernel(
             clc_phase_consumer = 0
             while tile_id != -1:
                 if USE_CLC_LPT:
-                    start_m, off_hz, _, _, _, _ = _decode_fwd_1cta_lpt_tile(
-                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H
+                    start_m, off_hz, _, _, _, _, _ = _decode_fwd_1cta_lpt_tile(
+                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H, GQA_RATIO
                     )
                 else:
                     pair_id = cta_id + (tile_count // 2) * num_ctas
                     cur_tid = pair_id * 2 + (tile_count & 1)
-                    start_m, off_hz, _, _, _, _ = _decode_fwd_1cta_causal_tile(
-                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM
+                    start_m, off_hz, _, _, _, _, _ = _decode_fwd_1cta_causal_tile(
+                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                     )
                 offs_m = start_m * 256 + 128 + tl.arange(0, 128)
                 l_i = tl.zeros([128], dtype=tl.float32)
@@ -1502,6 +1588,8 @@ def _fwd_1cta_causal_persistent_kernel(
                     q_empties if OVERLAP_SO_SQ else o_empties,
                     o_fulls, o_tiles, False if OVERLAP_SO_SQ else O_HALF_SMEM, False,
                     ARRIVE_QK_EMPTY=False, GAUGE_FLAG=GAUGE_FLAG, CHECK_GAUGE=CHECK_GAUGE, OVERLAP_SO_SQ=OVERLAP_SO_SQ,
+                    GQA_RATIO=GQA_RATIO, HAS_TAIL_MASK=HAS_TAIL_MASK, ACTUAL_N=ACTUAL_N,
+                    NUM_KV_HEADS=(Z * H) // GQA_RATIO, CAUSAL=True, STRICT_GAUGE=STRICT_GAUGE,
                 )
                 tile_count += 1
                 if USE_CLC_LPT:
@@ -1521,14 +1609,14 @@ def _fwd_1cta_causal_persistent_kernel(
             clc_phase_consumer = 0
             while tile_id != -1:
                 if USE_CLC_LPT:
-                    _, _, hi, _, _, _ = _decode_fwd_1cta_lpt_tile(
-                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H
+                    _, _, hi, _, _, _, _ = _decode_fwd_1cta_lpt_tile(
+                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H, GQA_RATIO
                     )
                 else:
                     pair_id = cta_id + (tile_count // 2) * num_ctas
                     cur_tid = pair_id * 2 + (tile_count & 1)
-                    _, _, hi, _, _, _ = _decode_fwd_1cta_causal_tile(
-                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM
+                    _, _, hi, _, _, _, _ = _decode_fwd_1cta_causal_tile(
+                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                     )
                 _, q_phase = get_bufidx_phase(tile_count, 1)
                 k_bufIdx, k_phase = get_bufidx_phase(accum_cnt_kv, NUM_BUFFERS_KV)
@@ -1640,54 +1728,54 @@ def _fwd_1cta_causal_persistent_kernel(
             clc_phase_consumer = 0
             while tile_id != -1:
                 if USE_CLC_LPT:
-                    _, _, hi, qo_offset_y, kv_offset_y, offset_x = _decode_fwd_1cta_lpt_tile(
-                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H
+                    _, _, hi, qo_offset_y, kv_offset_y, q_offset_x, kv_offset_x = _decode_fwd_1cta_lpt_tile(
+                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H, GQA_RATIO
                     )
                 else:
                     pair_id = cta_id + (tile_count // 2) * num_ctas
                     cur_tid = pair_id * 2 + (tile_count & 1)
-                    _, _, hi, qo_offset_y, kv_offset_y, offset_x = _decode_fwd_1cta_causal_tile(
-                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM
+                    _, _, hi, qo_offset_y, kv_offset_y, q_offset_x, kv_offset_x = _decode_fwd_1cta_causal_tile(
+                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                     )
                 _, q_phase = get_bufidx_phase(tile_count, 1)
                 if OVERLAP_SO_SQ:
                     # Load Q0 -> K0 -> V0 -> Q1 so K0 & V0 overlap while waiting on o_empties[1]!
                     tlx.barrier_wait(o_empties[0], q_phase ^ 1)
                     tlx.barrier_expect_bytes(q_fulls[0], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_q, q_tiles[0], [qo_offset_y, offset_x], q_fulls[0])
+                    tlx.async_descriptor_load(desc_q, q_tiles[0], [qo_offset_y, q_offset_x], q_fulls[0])
 
                     k_buf, k_ph = get_bufidx_phase(accum_cnt_kv, NUM_BUFFERS_KV)
                     tlx.barrier_wait(kv_empties[k_buf], k_ph ^ 1)
                     tlx.barrier_expect_bytes(kv_fulls[k_buf], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_k, kv_tiles[k_buf], [kv_offset_y, offset_x], kv_fulls[k_buf])
+                    tlx.async_descriptor_load(desc_k, kv_tiles[k_buf], [kv_offset_y, kv_offset_x], kv_fulls[k_buf])
 
                     v_buf, v_ph = get_bufidx_phase(accum_cnt_kv + 1, NUM_BUFFERS_KV)
                     tlx.barrier_wait(kv_empties[v_buf], v_ph ^ 1)
                     tlx.barrier_expect_bytes(kv_fulls[v_buf], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_v, kv_tiles[v_buf], [kv_offset_y, offset_x], kv_fulls[v_buf])
+                    tlx.async_descriptor_load(desc_v, kv_tiles[v_buf], [kv_offset_y, kv_offset_x], kv_fulls[v_buf])
 
                     tlx.barrier_wait(o_empties[1], q_phase ^ 1)
                     tlx.barrier_expect_bytes(q_fulls[1], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_q, q_tiles[1], [qo_offset_y + 128, offset_x], q_fulls[1])
+                    tlx.async_descriptor_load(desc_q, q_tiles[1], [qo_offset_y + 128, q_offset_x], q_fulls[1])
                 else:
                     # Load Q0
                     tlx.barrier_wait(q_empties[0], q_phase ^ 1)
                     tlx.barrier_expect_bytes(q_fulls[0], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_q, q_tiles[0], [qo_offset_y, offset_x], q_fulls[0])
+                    tlx.async_descriptor_load(desc_q, q_tiles[0], [qo_offset_y, q_offset_x], q_fulls[0])
                     # Load K0
                     k_buf, k_ph = get_bufidx_phase(accum_cnt_kv, NUM_BUFFERS_KV)
                     tlx.barrier_wait(kv_empties[k_buf], k_ph ^ 1)
                     tlx.barrier_expect_bytes(kv_fulls[k_buf], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_k, kv_tiles[k_buf], [kv_offset_y, offset_x], kv_fulls[k_buf])
+                    tlx.async_descriptor_load(desc_k, kv_tiles[k_buf], [kv_offset_y, kv_offset_x], kv_fulls[k_buf])
                     # Load Q1
                     tlx.barrier_wait(q_empties[1], q_phase ^ 1)
                     tlx.barrier_expect_bytes(q_fulls[1], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_q, q_tiles[1], [qo_offset_y + 128, offset_x], q_fulls[1])
+                    tlx.async_descriptor_load(desc_q, q_tiles[1], [qo_offset_y + 128, q_offset_x], q_fulls[1])
                     # Load V0
                     v_buf, v_ph = get_bufidx_phase(accum_cnt_kv + 1, NUM_BUFFERS_KV)
                     tlx.barrier_wait(kv_empties[v_buf], v_ph ^ 1)
                     tlx.barrier_expect_bytes(kv_fulls[v_buf], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_v, kv_tiles[v_buf], [kv_offset_y, offset_x], kv_fulls[v_buf])
+                    tlx.async_descriptor_load(desc_v, kv_tiles[v_buf], [kv_offset_y, kv_offset_x], kv_fulls[v_buf])
 
                 kv_offset_y += 128
                 accum_cnt_kv += 2
@@ -1696,12 +1784,12 @@ def _fwd_1cta_causal_persistent_kernel(
                     k_buf, k_ph = get_bufidx_phase(accum_cnt_kv, NUM_BUFFERS_KV)
                     tlx.barrier_wait(kv_empties[k_buf], k_ph ^ 1)
                     tlx.barrier_expect_bytes(kv_fulls[k_buf], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_k, kv_tiles[k_buf], [kv_offset_y, offset_x], kv_fulls[k_buf])
+                    tlx.async_descriptor_load(desc_k, kv_tiles[k_buf], [kv_offset_y, kv_offset_x], kv_fulls[k_buf])
 
                     v_buf, v_ph = get_bufidx_phase(accum_cnt_kv + 1, NUM_BUFFERS_KV)
                     tlx.barrier_wait(kv_empties[v_buf], v_ph ^ 1)
                     tlx.barrier_expect_bytes(kv_fulls[v_buf], 2 * 128 * 128)
-                    tlx.async_descriptor_load(desc_v, kv_tiles[v_buf], [kv_offset_y, offset_x], kv_fulls[v_buf])
+                    tlx.async_descriptor_load(desc_v, kv_tiles[v_buf], [kv_offset_y, kv_offset_x], kv_fulls[v_buf])
                     kv_offset_y += 128
                     accum_cnt_kv += 2
                 tile_count += 1
@@ -1719,14 +1807,14 @@ def _fwd_1cta_causal_persistent_kernel(
             clc_phase_consumer = 0
             while tile_id != -1:
                 if USE_CLC_LPT:
-                    _, _, _, qo_offset_y, _, offset_x = _decode_fwd_1cta_lpt_tile(
-                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H
+                    _, _, _, qo_offset_y, _, q_offset_x, _ = _decode_fwd_1cta_lpt_tile(
+                        tile_id, Z, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, LPT_GROUP_H, GQA_RATIO
                     )
                 else:
                     pair_id = cta_id + (tile_count // 2) * num_ctas
                     cur_tid = pair_id * 2 + (tile_count & 1)
-                    _, _, _, qo_offset_y, _, offset_x = _decode_fwd_1cta_causal_tile(
-                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM
+                    _, _, _, qo_offset_y, _, q_offset_x, _ = _decode_fwd_1cta_causal_tile(
+                        cur_tid, H, N_CTX, NUM_PID_M, LAYOUT_BSHD, HEAD_DIM, GQA_RATIO
                     )
                 if (not OVERLAP_SO_SQ) and O_HALF_SMEM:
                     for cid in tl.static_range(0, 2):
@@ -1738,7 +1826,7 @@ def _fwd_1cta_causal_persistent_kernel(
                             tlx.async_descriptor_store(
                                 desc_o,
                                 o_tiles[cid],
-                                [qo_y_split, offset_x + slice_id * 64],
+                                [qo_y_split, q_offset_x + slice_id * 64],
                                 eviction_policy="evict_first",
                             )
                             tlx.async_descriptor_store_wait(0)
@@ -1748,13 +1836,13 @@ def _fwd_1cta_causal_persistent_kernel(
                     # Release o_empties[0] immediately so Task 3 preloads Q0 of tile_count+1 during d=1!
                     tlx.barrier_wait(o_fulls[0], phase)
                     tlx.async_descriptor_store(
-                        desc_o, o_tiles[0], [qo_offset_y, offset_x], eviction_policy="evict_first"
+                        desc_o, o_tiles[0], [qo_offset_y, q_offset_x], eviction_policy="evict_first"
                     )
                     tlx.async_descriptor_store_wait(0)
                     tlx.barrier_arrive(o_empties[0])
                     tlx.barrier_wait(o_fulls[1], phase)
                     tlx.async_descriptor_store(
-                        desc_o, o_tiles[1], [qo_offset_y + 128, offset_x], eviction_policy="evict_first"
+                        desc_o, o_tiles[1], [qo_offset_y + 128, q_offset_x], eviction_policy="evict_first"
                     )
                     tlx.async_descriptor_store_wait(0)
                     tlx.barrier_arrive(o_empties[1])
@@ -1765,7 +1853,7 @@ def _fwd_1cta_causal_persistent_kernel(
                         tlx.async_descriptor_store(
                             desc_o,
                             o_tiles[cid],
-                            [qo_offset_y + cid * 128, offset_x],
+                            [qo_offset_y + cid * 128, q_offset_x],
                             eviction_policy="evict_first",
                         )
                     tlx.async_descriptor_store_wait(1)
@@ -1814,24 +1902,30 @@ def _make_bshd_desc(tensor: torch.Tensor, block_shape: list[int]) -> TensorDescr
     return TensorDescriptor(tensor, shape=[B * N, H * D], strides=[H * D, 1], block_shape=block_shape)
 
 
-def _pick_lpt_group_h(N: int, zh: int) -> int:
-    """Pick L2-cache-friendly head group size (~32 MB K+V working set) dividing Z*H cleanly."""
+def _pick_lpt_group_h(N: int, zh_q: int, gqa_ratio: int = 1) -> int:
+    """Pick L2-cache-friendly query-head group size (~32 MB K+V working set) dividing Z*H_q cleanly."""
     if N <= 1024:
-        target = 64
+        target_kv = 64
     elif N <= 4096:
-        target = 16
+        target_kv = 16
     elif N <= 8192:
-        target = 8
+        target_kv = 8
     else:
-        target = 4
-    grp = min(zh, target)
-    while grp > 1 and (zh % grp) != 0:
+        target_kv = 4
+    target = target_kv * gqa_ratio
+    grp = min(zh_q, target)
+    if gqa_ratio > 1:
+        while grp > gqa_ratio and ((zh_q % grp) != 0 or (grp % gqa_ratio) != 0):
+            grp -= 1
+    while grp > 1 and (zh_q % grp) != 0:
         grp -= 1
     return grp
 
 
 def _select_fwd_config(N: int, causal: bool, override_mode: str = "auto"):
     """Select (kernel_kind, num_buffers_kv, o_half_smem, dense_regs, use_clc_lpt)."""
+    if causal and N < 1024:
+        return "1cta", 4, True, 176, True
     if override_mode == "1cta":
         return "1cta", 4, True, 176, False
     if override_mode == "1cta_clc":
@@ -1862,26 +1956,53 @@ def prepare_flash_tlx_fwd(
     sm_scale: float | None = None,
     mode: str = "auto",
     check_gauge: bool = False,
+    lpt_group_h_override: int | None = None,
+    strict_gauge: bool = False,
 ):
-    """Pre-allocate outputs and TMA TensorDescriptors for prepared-launch benchmarking (Section 6.1)."""
-    B, N, H, D = q.shape
+    """Pre-allocate outputs, TMA TensorDescriptors, and CUDA-Graph-safe launch closure.
+
+    Supports MHA & GQA/MQA (`H_q % H_kv == 0`), arbitrary sequence lengths `N`, and
+    zero-sync per-KV-head device-side sparse IEEE FP32 recovery when `check_gauge=True`.
+    """
+    B, N, H_q, D = q.shape
+    B_k, N_k, H_kv, D_k = k.shape
+    assert B == B_k and N == N_k and D == D_k == 128 and H_q % H_kv == 0
+    assert k.shape == v.shape
+    gqa_ratio = H_q // H_kv
+    needs_pad = (N % 512) != 0
+    N_pad = triton.cdiv(N, 512) * 512 if needs_pad else N
+
     scale = (1.0 / math.sqrt(D)) if sm_scale is None else sm_scale
-    kernel_kind, num_buffers_kv, o_half_smem, dense_regs, use_clc_lpt = _select_fwd_config(N, causal, mode)
+    kernel_kind, num_buffers_kv, o_half_smem, dense_regs, use_clc_lpt = _select_fwd_config(N_pad, causal, mode)
 
     o = torch.empty_like(q)
-    inv_l = torch.empty((B, H, N), device=q.device, dtype=torch.float32)
-    gauge_flag = torch.zeros((1,), device=q.device, dtype=torch.int32) if check_gauge else inv_l
+    inv_l = torch.empty((B, H_q, N), device=q.device, dtype=torch.float32)
+
+    if needs_pad:
+        q_buf = torch.zeros((B, N_pad, H_q, D), device=q.device, dtype=q.dtype)
+        k_buf = torch.zeros((B, N_pad, H_kv, D), device=k.device, dtype=k.dtype)
+        v_buf = torch.zeros((B, N_pad, H_kv, D), device=v.device, dtype=v.dtype)
+        o_buf = torch.empty_like(q_buf)
+        inv_l_buf = torch.empty((B, H_q, N_pad), device=q.device, dtype=torch.float32)
+    else:
+        q_buf, k_buf, v_buf, o_buf, inv_l_buf = q, k, v, o, inv_l
+
+    fail_mask = torch.zeros((B * H_kv + 1,), device=q.device, dtype=torch.int32) if check_gauge else inv_l_buf
+    if check_gauge:
+        inv_l._tlx_fail_mask = fail_mask
+
     _ensure_allocator()
     sm_count = _get_sm_count(q.device)
 
-    desc_q = _make_bshd_desc(q, [128, 128])
-    desc_o = _make_bshd_desc(o, [128, 64] if o_half_smem else [128, 128])
+    desc_q = _make_bshd_desc(q_buf, [128, 128])
+    desc_o = _make_bshd_desc(o_buf, [128, 64] if o_half_smem else [128, 128])
+    rec_grid = (min(sm_count, triton.cdiv(N, 64) * B * H_q),)
 
     if kernel_kind == "2cta_m512":
-        desc_k = _make_bshd_desc(k, [64, 128])
-        desc_v = _make_bshd_desc(v, [128, 64])
+        desc_k = _make_bshd_desc(k_buf, [64, 128])
+        desc_v = _make_bshd_desc(v_buf, [128, 64])
         max_clusters = sm_count // 2
-        num_tiles = (N // 512) * B * H
+        num_tiles = (N_pad // 512) * B * H_q
         work_units = (num_tiles // 2) if causal else num_tiles
         full_clusters = min(max_clusters, work_units)
         waves = triton.cdiv(work_units, full_clusters)
@@ -1889,17 +2010,23 @@ def prepare_flash_tlx_fwd(
         grid = (packed_clusters * 2,)
 
         def _launch():
+            if needs_pad:
+                q_buf[:, :N].copy_(q)
+                k_buf[:, :N].copy_(k)
+                v_buf[:, :N].copy_(v)
+            if check_gauge:
+                fail_mask.zero_()
             _fwd_2cta_persistent_kernel[grid](
                 scale,
-                inv_l,
+                inv_l_buf,
                 desc_q,
                 desc_k,
                 desc_v,
                 desc_o,
-                gauge_flag,
+                fail_mask,
                 Z=B,
-                H=H,
-                N_CTX=N,
+                H=H_q,
+                N_CTX=N_pad,
                 HEAD_DIM=128,
                 NUM_BUFFERS_KV=num_buffers_kv,
                 CAUSAL=causal,
@@ -1911,21 +2038,49 @@ def prepare_flash_tlx_fwd(
                 NO_PREFIX_EX2=False,
                 AUX_REGS=24,
                 SWAP_Q1_V0=True,
+                GQA_RATIO=gqa_ratio,
+                HAS_TAIL_MASK=needs_pad,
+                ACTUAL_N=N,
+                STRICT_GAUGE=strict_gauge,
                 num_stages=1,
                 num_warps=4,
                 ctas_per_cga=(2, 1, 1),
             )
+            if check_gauge:
+                _fwd_sparse_recovery_bshd[rec_grid](
+                    q_buf,
+                    k_buf,
+                    v_buf,
+                    o_buf,
+                    inv_l_buf,
+                    fail_mask,
+                    scale,
+                    N,
+                    N_pad,
+                    B,
+                    N_HEAD_Q=H_q,
+                    N_HEAD_KV=H_kv,
+                    HEAD_DIM=128,
+                    CAUSAL=causal,
+                    num_warps=4,
+                )
+            if needs_pad:
+                o.copy_(o_buf[:, :N])
+                inv_l.copy_(inv_l_buf[:, :, :N])
 
     else:
         assert causal
-        desc_k = _make_bshd_desc(k, [128, 128])
-        desc_v = _make_bshd_desc(v, [128, 128])
+        desc_k = _make_bshd_desc(k_buf, [128, 128])
+        desc_v = _make_bshd_desc(v_buf, [128, 128])
         if use_clc_lpt:
-            num_tiles = (N // 256) * B * H
+            num_tiles = (N_pad // 256) * B * H_q
             grid = (num_tiles,)
-            lpt_group_h = _pick_lpt_group_h(N, B * H)
+            if lpt_group_h_override is not None:
+                lpt_group_h = lpt_group_h_override
+            else:
+                lpt_group_h = _pick_lpt_group_h(N_pad, B * H_q, gqa_ratio)
         else:
-            num_pairs = (N // 512) * B * H
+            num_pairs = (N_pad // 512) * B * H_q
             full_ctas = min(sm_count, num_pairs)
             waves = triton.cdiv(num_pairs, full_ctas)
             packed_ctas = triton.cdiv(num_pairs, waves)
@@ -1933,17 +2088,23 @@ def prepare_flash_tlx_fwd(
             lpt_group_h = 0
 
         def _launch():
+            if needs_pad:
+                q_buf[:, :N].copy_(q)
+                k_buf[:, :N].copy_(k)
+                v_buf[:, :N].copy_(v)
+            if check_gauge:
+                fail_mask.zero_()
             _fwd_1cta_causal_persistent_kernel[grid](
                 scale,
-                inv_l,
+                inv_l_buf,
                 desc_q,
                 desc_k,
                 desc_v,
                 desc_o,
-                gauge_flag,
+                fail_mask,
                 Z=B,
-                H=H,
-                N_CTX=N,
+                H=H_q,
+                N_CTX=N_pad,
                 HEAD_DIM=128,
                 NUM_BUFFERS_KV=num_buffers_kv,
                 LAYOUT_BSHD=True,
@@ -1957,56 +2118,36 @@ def prepare_flash_tlx_fwd(
                 USE_CLC_LPT=use_clc_lpt,
                 LPT_GROUP_H=lpt_group_h,
                 EXACT_H_ONLY=False,
+                GQA_RATIO=gqa_ratio,
+                HAS_TAIL_MASK=needs_pad,
+                ACTUAL_N=N,
+                STRICT_GAUGE=strict_gauge,
                 num_stages=1,
                 num_warps=4,
             )
+            if check_gauge:
+                _fwd_sparse_recovery_bshd[rec_grid](
+                    q_buf,
+                    k_buf,
+                    v_buf,
+                    o_buf,
+                    inv_l_buf,
+                    fail_mask,
+                    scale,
+                    N,
+                    N_pad,
+                    B,
+                    N_HEAD_Q=H_q,
+                    N_HEAD_KV=H_kv,
+                    HEAD_DIM=128,
+                    CAUSAL=causal,
+                    num_warps=4,
+                )
+            if needs_pad:
+                o.copy_(o_buf[:, :N])
+                inv_l.copy_(inv_l_buf[:, :, :N])
 
-    return _launch, o, inv_l, gauge_flag
-
-
-def _exact_fp32_chunked_fwd_fallback(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    causal: bool,
-    scale: float,
-    chunk: int = 512,
-) -> torch.Tensor:
-    """Self-contained exact TF32-disabled chunked FP32 forward fallback for out-of-gauge logits."""
-    prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
-    prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
-    torch.backends.cuda.matmul.allow_tf32 = False
-    torch.backends.cudnn.allow_tf32 = False
-    try:
-        B, N, H, D = q.shape
-        qf = q.transpose(1, 2).reshape(B * H, N, D).float()
-        kf = k.transpose(1, 2).reshape(B * H, N, D).float()
-        vf = v.transpose(1, 2).reshape(B * H, N, D).float()
-        out = torch.empty_like(qf)
-        for qs in range(0, N, chunk):
-            qe = min(qs + chunk, N)
-            qb = qf[:, qs:qe, :]
-            m_i = torch.full((B * H, qe - qs), float("-inf"), device=q.device, dtype=torch.float32)
-            l_i = torch.zeros((B * H, qe - qs), device=q.device, dtype=torch.float32)
-            o_i = torch.zeros((B * H, qe - qs, D), device=q.device, dtype=torch.float32)
-            k_limit = qe if causal else N
-            q_idx = torch.arange(qs, qe, device=q.device)[:, None]
-            for ks in range(0, k_limit, chunk):
-                ke = min(ks + chunk, k_limit)
-                s = torch.bmm(qb, kf[:, ks:ke, :].transpose(1, 2)) * scale
-                if causal and ke > qs:
-                    s = s.masked_fill(torch.arange(ks, ke, device=q.device)[None, :] > q_idx, float("-inf"))
-                m_new = torch.maximum(m_i, s.max(dim=-1).values)
-                alpha = torch.exp(m_i - m_new)
-                p = torch.exp(s - m_new.unsqueeze(-1))
-                l_i = l_i * alpha + p.sum(dim=-1)
-                o_i = o_i * alpha.unsqueeze(-1) + torch.bmm(p, vf[:, ks:ke, :])
-                m_i = m_new
-            out[:, qs:qe, :] = o_i / l_i.unsqueeze(-1)
-        return out.reshape(B, H, N, D).transpose(1, 2).to(q.dtype).contiguous()
-    finally:
-        torch.backends.cuda.matmul.allow_tf32 = prev_matmul_tf32
-        torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
+    return _launch, o, inv_l, fail_mask
 
 
 def flash_tlx_fwd(
@@ -2017,16 +2158,20 @@ def flash_tlx_fwd(
     sm_scale: float | None = None,
     mode: str = "auto",
     safe_fallback: bool = False,
+    lpt_group_h_override: int | None = None,
+    strict_gauge: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    launch, o, inv_l, gauge_flag = prepare_flash_tlx_fwd(
-        q, k, v, causal=causal, sm_scale=sm_scale, mode=mode, check_gauge=safe_fallback
+    """Forward attention with optional zero-sync, CUDA-Graph-safe per-KV-head sparse recovery."""
+    launch, o, inv_l, _ = prepare_flash_tlx_fwd(
+        q,
+        k,
+        v,
+        causal=causal,
+        sm_scale=sm_scale,
+        mode=mode,
+        check_gauge=safe_fallback,
+        lpt_group_h_override=lpt_group_h_override,
+        strict_gauge=strict_gauge,
     )
     launch()
-    if safe_fallback and int(gauge_flag.item()) != 0:
-        # Out-of-gauge logits detected -> exact chunked FP32 (TF32-disabled) online-softmax fallback
-        scale = (1.0 / math.sqrt(q.shape[-1])) if sm_scale is None else sm_scale
-        o_fb = _exact_fp32_chunked_fwd_fallback(q, k, v, causal=causal, scale=scale)
-        # Sentinel negative inv_l signals flash_tlx_bwd(safe_fallback=True) to use exact FP32 backward fallback
-        inv_l.fill_(-1.0)
-        return o_fb, inv_l
     return o, inv_l

@@ -1,0 +1,765 @@
+{
+  "ncu_probe": {
+    "returncode": 0,
+    "kernels": [
+      {
+        "id": "0",
+        "kernel_name": "void at::<unnamed>::distribution_elementwise_grid_stride_kernel<float, 4, void at::normal_and_transform<c10::BFloat16, f",
+        "metrics": {
+          "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+            "value": "0.02",
+            "unit": "%"
+          },
+          "gpu__time_duration.sum": {
+            "value": "8128",
+            "unit": "ns"
+          },
+          "lts__t_sector_hit_rate.pct": {
+            "value": "38.63",
+            "unit": "%"
+          },
+          "sm__inst_executed_pipe_tensor.avg.pct_of_peak_sustained_active": {
+            "value": "0",
+            "unit": "%"
+          },
+          "sm__inst_executed_pipe_xu.avg.pct_of_peak_sustained_active": {
+            "value": "12.75",
+            "unit": "%"
+          },
+          "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+            "value": "37.54",
+            "unit": "%"
+          },
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+            "value": "0",
+            "unit": "%"
+          },
+          "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+            "value": "n/a",
+            "unit": ""
+          },
+          "sm__warps_active.avg.pct_of_peak_sustained_active": {
+            "value": "41.60",
+            "unit": "%"
+          }
+        }
+      },
+      {
+        "id": "1",
+        "kernel_name": "nvjet_sm100_tst_128x64_64x10_2x2_2cta_h_bz_NNT",
+        "metrics": {
+          "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+            "value": "3.50",
+            "unit": "%"
+          },
+          "gpu__time_duration.sum": {
+            "value": "7936",
+            "unit": "ns"
+          },
+          "lts__t_sector_hit_rate.pct": {
+            "value": "72.83",
+            "unit": "%"
+          },
+          "sm__inst_executed_pipe_tensor.avg.pct_of_peak_sustained_active": {
+            "value": "0.88",
+            "unit": "%"
+          },
+          "sm__inst_executed_pipe_xu.avg.pct_of_peak_sustained_active": {
+            "value": "0",
+            "unit": "%"
+          },
+          "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+            "value": "0.92",
+            "unit": "%"
+          },
+          "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+            "value": "28.02",
+            "unit": "%"
+          },
+          "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+            "value": "n/a",
+            "unit": ""
+          },
+          "sm__warps_active.avg.pct_of_peak_sustained_active": {
+            "value": "9.25",
+            "unit": "%"
+          }
+        }
+      }
+    ],
+    "stdout_tail": "",
+    "stderr_tail": ""
+  },
+  "ncu_profiles": {
+    "N1024_causal_fwd_our_l2grp64": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "_fwd_1cta_causal_persistent_kernel",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "44.81",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "150400",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "30.69",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "25.96",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "55.88",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "17.13",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "N1024_causal_fwd_our_global_lpt": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "_fwd_1cta_causal_persistent_kernel",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "73.97",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "160512",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "0.30",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "24.16",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "51.90",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "17.13",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "N1024_causal_fwd_fa4": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "kernel_cutlass_kernel_flash_attncuteflash_fwd_sm100FlashAttentionForwardSm100_object_at__tensor0000o11101213_tensor0000o",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "43.43",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "153824",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "30.54",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "25.31",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "60.79",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "24.79",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "N4096_causal_fwd_our": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "_fwd_1cta_causal_persistent_kernel",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "17.82",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "391104",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "66.84",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "37.90",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "83.50",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "17.16",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "N4096_causal_fwd_fa4": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "kernel_cutlass_kernel_flash_attncuteflash_fwd_sm100FlashAttentionForwardSm100_object_at__tensor0000o11101213_tensor0000o",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "15.83",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "424192",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "67.97",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "29.08",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "75.54",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "24.92",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "N4096_causal_fwd_cudnn": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "cudnn_generated_fort_native_sdpa_sm100_flash_fprop_f16_knob_1_128x128x128_4x1x1_cga1x1x1_kernel0_0",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "15.92",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "444928",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "66.48",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "36.78",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "74.92",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "24.85",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "N4096_causal_bwd_our": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "_bwd_preprocess_bshd",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "76.31",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "81984",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "0.03",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "10.66",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "0",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "11.84",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "1",
+          "kernel_name": "_bwd_prefix_delta_bshd",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "13.16",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "8352",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "0.96",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "2.08",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "5.74",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "6.13",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "2",
+          "kernel_name": "_bwd_2cta_unified_kernel",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "12.01",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "1143040",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "73.44",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "20.44",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "68.32",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "25.00",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "3",
+          "kernel_name": "_bwd_prefix_dv_residual_bshd",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "10.48",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "9248",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "21.42",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "3.44",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "7.39",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "6.18",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "N4096_causal_bwd_fa4": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "kernel_cutlass_kernel_flash_attncuteflash_bwd_preprocessFlashAttentionBackwardPreprocess_object_at__tensorptrbf16gmemali",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "79.36",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "80224",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "1.31",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "7.84",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "0",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "28.83",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "1",
+          "kernel_name": "kernel_cutlass_kernel_flash_attncuteflash_bwd_sm100FlashAttentionBackwardSm100_object_at__tensor0000o11101213_tensor0000",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "13.79",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "1231072",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "69.21",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "12.27",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "63.40",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "22.69",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "2",
+          "kernel_name": "kernel_cutlass_kernel_flash_attncuteflash_bwd_postprocessFlashAttentionBackwardPostprocess_object_at__tensorptrf32gmemal",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "78.98",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "60320",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "0.02",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "7.88",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "0",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "28.94",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "N4096_causal_bwd_tlx2610": {
+      "returncode": 0,
+      "kernels": [
+        {
+          "id": "0",
+          "kernel_name": "_attn_bwd_preprocess",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "75.15",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "62720",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "0.03",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "7.93",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "0",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "51.64",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "1",
+          "kernel_name": "_bwd_prefix_delta",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "13.48",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "16352",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "45.30",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "4.12",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "17.15",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "25.58",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "2",
+          "kernel_name": "_attn_bwd_ws",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "11.53",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "1171360",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "72.73",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "14.44",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "67.48",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "25.00",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "3",
+          "kernel_name": "_attn_bwd_unpack_fixed",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "40.02",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "75232",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "7.34",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "26.07",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "0",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "89.48",
+              "unit": "%"
+            }
+          }
+        },
+        {
+          "id": "4",
+          "kernel_name": "_attn_bwd_ws",
+          "metrics": {
+            "dram__throughput.avg.pct_of_peak_sustained_elapsed": {
+              "value": "0.13",
+              "unit": "%"
+            },
+            "gpu__time_duration.sum": {
+              "value": "7168",
+              "unit": "ns"
+            },
+            "lts__t_sector_hit_rate.pct": {
+              "value": "73.17",
+              "unit": "%"
+            },
+            "sm__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "0.44",
+              "unit": "%"
+            },
+            "sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "0",
+              "unit": "%"
+            },
+            "sm__pipe_xu_cycles_active.avg.pct_of_peak_sustained_active": {
+              "value": "n/a",
+              "unit": ""
+            },
+            "sm__warps_active.avg.pct_of_peak_sustained_active": {
+              "value": "24.71",
+              "unit": "%"
+            }
+          }
+        }
+      ],
+      "stderr_tail": ""
+    }
+  },
+  "tlx2610_sass": {
+    "tlx2610_causal_fwd": [],
+    "tlx2610_causal_bwd": []
+  }
+}

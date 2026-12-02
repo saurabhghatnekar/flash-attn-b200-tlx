@@ -30,13 +30,15 @@ def make_inputs(
     seed: int = 0,
     device: str = "cuda",
     dtype: torch.dtype = torch.bfloat16,
+    heads_kv: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Generate seeded Gaussian [B, N, H, d] fixtures matching Section 6.1."""
+    """Generate seeded Gaussian [B, N, H_q/H_kv, d] fixtures matching Section 6.1 (MHA & GQA)."""
+    h_kv = heads if heads_kv is None else heads_kv
     g = torch.Generator(device=device)
     g.manual_seed(seed)
     q = torch.randn((batch, seqlen, heads, headdim), generator=g, device=device, dtype=dtype)
-    k = torch.randn((batch, seqlen, heads, headdim), generator=g, device=device, dtype=dtype)
-    v = torch.randn((batch, seqlen, heads, headdim), generator=g, device=device, dtype=dtype)
+    k = torch.randn((batch, seqlen, h_kv, headdim), generator=g, device=device, dtype=dtype)
+    v = torch.randn((batch, seqlen, h_kv, headdim), generator=g, device=device, dtype=dtype)
     do = torch.randn((batch, seqlen, heads, headdim), generator=g, device=device, dtype=dtype)
     return q, k, v, do
 
@@ -52,9 +54,9 @@ def chunked_fp32_attention_fwd_bwd(
     q_chunk: int = 512,
     k_chunk: int = 512,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Memory-efficient independent FP32 (TF32 off) reference supporting N up to 32,768.
+    """Memory-efficient independent FP32 (TF32 off) reference supporting MHA, GQA, and N up to 32,768.
 
-    Inputs/outputs are [B, N, H, d]. Computes in pure FP32 (no TF32).
+    Inputs/outputs are [B, N, H_q/H_kv, d]. Computes in pure FP32 (no TF32).
     """
     prev_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
     prev_cudnn_tf32 = torch.backends.cudnn.allow_tf32
@@ -62,12 +64,19 @@ def chunked_fp32_attention_fwd_bwd(
     torch.backends.cudnn.allow_tf32 = False
     try:
         B, N, H, D = q.shape
+        H_kv = k.shape[2]
+        assert H % H_kv == 0
+        gqa = H // H_kv
         scale = (1.0 / math.sqrt(D)) if softmax_scale is None else softmax_scale
 
         # Transpose to [B*H, N, D] in FP32 for clean chunked GEMMs
         qf = q.transpose(1, 2).reshape(B * H, N, D).float()
-        kf = k.transpose(1, 2).reshape(B * H, N, D).float()
-        vf = v.transpose(1, 2).reshape(B * H, N, D).float()
+        if gqa == 1:
+            kf = k.transpose(1, 2).reshape(B * H, N, D).float()
+            vf = v.transpose(1, 2).reshape(B * H, N, D).float()
+        else:
+            kf = k.transpose(1, 2).repeat_interleave(gqa, dim=1).reshape(B * H, N, D).float()
+            vf = v.transpose(1, 2).repeat_interleave(gqa, dim=1).reshape(B * H, N, D).float()
         dof = do.transpose(1, 2).reshape(B * H, N, D).float()
 
         out = torch.empty_like(qf)
@@ -149,10 +158,15 @@ def chunked_fp32_attention_fwd_bwd(
                 dk[:, ks:ke, :] += torch.bmm(ds.transpose(1, 2), qb) * scale
             dq[:, qs:qe, :] = dq_acc
 
-        def _restore(x: torch.Tensor) -> torch.Tensor:
+        def _restore_q(x: torch.Tensor) -> torch.Tensor:
             return x.reshape(B, H, N, D).transpose(1, 2).contiguous()
 
-        return _restore(out), _restore(dq), _restore(dk), _restore(dv)
+        def _restore_kv(x: torch.Tensor) -> torch.Tensor:
+            if gqa == 1:
+                return x.reshape(B, H, N, D).transpose(1, 2).contiguous()
+            return x.reshape(B, H_kv, gqa, N, D).sum(dim=2).transpose(1, 2).contiguous()
+
+        return _restore_q(out), _restore_q(dq), _restore_kv(dk), _restore_kv(dv)
     finally:
         torch.backends.cuda.matmul.allow_tf32 = prev_matmul_tf32
         torch.backends.cudnn.allow_tf32 = prev_cudnn_tf32
