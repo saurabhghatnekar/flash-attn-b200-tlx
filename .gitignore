@@ -1,0 +1,19 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Upstream third-party reference dumps & downloaded arXiv PDFs (do not redistribute)
+tlx_refs/
+papers/
+
+# Intermediate scratch / probe JSONs
+probe_out.json
+verify_fwd_v1.json
+verify_all_v1.json
+fwd_v1_results.json
+fwd_v2_results.json
+fa4_baseline.json
+full_24case_v1.json
+full_24case_v2.json
+.DS_Store
