@@ -1,0 +1,359 @@
+{
+  "workloads": {
+    "llm_causal_16k_gqa4": {
+      "tokens_per_step": 32768,
+      "backends": {
+        "cudnn": {
+          "ms_per_step": 145.38323974609375,
+          "round_ms": [
+            144.26714070638022,
+            145.38323974609375,
+            145.70391845703125
+          ],
+          "tokens_per_sec": 225390.49244760303,
+          "mean_power_w": 958.2152380952381,
+          "tok_per_sec_per_watt": 235.21906507731953,
+          "step0_loss": 9.182953834533691,
+          "step0_loss_diff_vs_fa4": 1.430511474609375e-05,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "fa4": {
+          "ms_per_step": 143.41004435221353,
+          "round_ms": [
+            143.41004435221353,
+            143.39287312825522,
+            144.00426228841147
+          ],
+          "tokens_per_sec": 228491.66631259207,
+          "mean_power_w": 967.8735294117646,
+          "tok_per_sec_per_watt": 236.07595348894426,
+          "step0_loss": 9.182968139648438,
+          "step0_loss_diff_vs_fa4": 0.0,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "our_tlx_safe": {
+          "ms_per_step": 140.55349731445312,
+          "round_ms": [
+            140.21930948893228,
+            140.55349731445312,
+            141.36297607421875
+          ],
+          "tokens_per_sec": 233135.42975519018,
+          "mean_power_w": 952.4166666666666,
+          "tok_per_sec_per_watt": 244.78302187962922,
+          "step0_loss": 9.182947158813477,
+          "step0_loss_diff_vs_fa4": 2.09808349609375e-05,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 2.032355716748624,
+          "speedup_vs_cudnn_pct": 3.436230704978671,
+          "eff_gain_vs_fa4_pct": 3.68824874452649
+        },
+        "our_tlx_fast": {
+          "ms_per_step": 140.07294718424478,
+          "round_ms": [
+            139.5897013346354,
+            140.07294718424478,
+            140.60612996419272
+          ],
+          "tokens_per_sec": 233935.25058695773,
+          "mean_power_w": 958.1336842105263,
+          "tok_per_sec_per_watt": 244.15721359354296,
+          "step0_loss": 9.182947158813477,
+          "step0_loss_diff_vs_fa4": 2.09808349609375e-05,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 2.382399481878039,
+          "speedup_vs_cudnn_pct": 3.791090762775262,
+          "eff_gain_vs_fa4_pct": 3.423161056925328
+        }
+      }
+    },
+    "llm_causal_32k_gqa4": {
+      "tokens_per_step": 32768,
+      "backends": {
+        "cudnn": {
+          "ms_per_step": 182.669677734375,
+          "round_ms": [
+            181.3966064453125,
+            182.669677734375,
+            183.4010213216146
+          ],
+          "tokens_per_sec": 179383.9043590412,
+          "mean_power_w": 976.092,
+          "tok_per_sec_per_watt": 183.77766067034787,
+          "step0_loss": 9.182928085327148,
+          "step0_loss_diff_vs_fa4": 0.0,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "fa4": {
+          "ms_per_step": 179.2511189778646,
+          "round_ms": [
+            179.6790568033854,
+            178.743408203125,
+            179.2511189778646
+          ],
+          "tokens_per_sec": 182804.99551049643,
+          "mean_power_w": 966.278,
+          "tok_per_sec_per_watt": 189.184681334457,
+          "step0_loss": 9.182928085327148,
+          "step0_loss_diff_vs_fa4": 0.0,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "our_tlx_safe": {
+          "ms_per_step": 174.3857421875,
+          "round_ms": [
+            174.3857421875,
+            174.13871256510416,
+            175.8450724283854
+          ],
+          "tokens_per_sec": 187905.27017264842,
+          "mean_power_w": 973.676,
+          "tok_per_sec_per_watt": 192.98541832462587,
+          "step0_loss": 9.182918548583984,
+          "step0_loss_diff_vs_fa4": 9.5367431640625e-06,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 2.7900083626867467,
+          "speedup_vs_cudnn_pct": 4.750351400843367,
+          "eff_gain_vs_fa4_pct": 2.0090088496381053
+        },
+        "our_tlx_fast": {
+          "ms_per_step": 174.5684611002604,
+          "round_ms": [
+            174.0647176106771,
+            174.5684611002604,
+            174.73921712239584
+          ],
+          "tokens_per_sec": 187708.5917666437,
+          "mean_power_w": 959.8966666666666,
+          "tok_per_sec_per_watt": 195.55083196452782,
+          "step0_loss": 9.182918548583984,
+          "step0_loss_diff_vs_fa4": 9.5367431640625e-06,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 2.682419177032669,
+          "speedup_vs_cudnn_pct": 4.640710345416754,
+          "eff_gain_vs_fa4_pct": 3.3650455127580914
+        }
+      }
+    },
+    "llm_causal_32k_mha": {
+      "tokens_per_step": 32768,
+      "backends": {
+        "cudnn": {
+          "ms_per_step": 202.58109537760416,
+          "round_ms": [
+            202.58109537760416,
+            201.86328125,
+            204.1301472981771
+          ],
+          "tokens_per_sec": 161752.50676239844,
+          "mean_power_w": 981.226551724138,
+          "tok_per_sec_per_watt": 164.84725823835385,
+          "step0_loss": 9.180563926696777,
+          "step0_loss_diff_vs_fa4": 9.5367431640625e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "fa4": {
+          "ms_per_step": 200.6935017903646,
+          "round_ms": [
+            200.6935017903646,
+            200.95869954427084,
+            200.06038411458334
+          ],
+          "tokens_per_sec": 163273.84647574677,
+          "mean_power_w": 960.8539999999999,
+          "tok_per_sec_per_watt": 169.92576028798004,
+          "step0_loss": 9.180562973022461,
+          "step0_loss_diff_vs_fa4": 0.0,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "our_tlx_safe": {
+          "ms_per_step": 193.6021525065104,
+          "round_ms": [
+            194.4881795247396,
+            192.9761759440104,
+            193.6021525065104
+          ],
+          "tokens_per_sec": 169254.31652366614,
+          "mean_power_w": 973.3125,
+          "tok_per_sec_per_watt": 173.8951431566595,
+          "step0_loss": 9.180563926696777,
+          "step0_loss_diff_vs_fa4": 9.5367431640625e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 3.6628463020914603,
+          "speedup_vs_cudnn_pct": 4.637832149511767,
+          "eff_gain_vs_fa4_pct": 2.3359512189042864
+        },
+        "our_tlx_fast": {
+          "ms_per_step": 192.38606770833334,
+          "round_ms": [
+            192.38606770833334,
+            192.2581787109375,
+            193.2549845377604
+          ],
+          "tokens_per_sec": 170324.18402395895,
+          "mean_power_w": 973.1803703703704,
+          "tok_per_sec_per_watt": 175.01810477243538,
+          "step0_loss": 9.180563926696777,
+          "step0_loss_diff_vs_fa4": 9.5367431640625e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 4.3181058696130314,
+          "speedup_vs_cudnn_pct": 5.299254665741682,
+          "eff_gain_vs_fa4_pct": 2.996805473063735
+        }
+      }
+    },
+    "dit_dense_16k_mha": {
+      "tokens_per_step": 32768,
+      "backends": {
+        "cudnn": {
+          "ms_per_step": 198.6302490234375,
+          "round_ms": [
+            198.6302490234375,
+            199.3582763671875,
+            198.56258138020834
+          ],
+          "tokens_per_sec": 164969.83798340562,
+          "mean_power_w": 966.8020689655172,
+          "tok_per_sec_per_watt": 170.63455207530134,
+          "step0_loss": 1.3330159187316895,
+          "step0_loss_diff_vs_fa4": 1.1920928955078125e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "fa4": {
+          "ms_per_step": 194.25467936197916,
+          "round_ms": [
+            194.29720052083334,
+            194.25467936197916,
+            193.9532267252604
+          ],
+          "tokens_per_sec": 168685.7691543135,
+          "mean_power_w": 968.9241666666667,
+          "tok_per_sec_per_watt": 174.0959457483998,
+          "step0_loss": 1.3330157995224,
+          "step0_loss_diff_vs_fa4": 0.0,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "our_tlx_safe": {
+          "ms_per_step": 186.806884765625,
+          "round_ms": [
+            185.5130411783854,
+            186.806884765625,
+            186.83846028645834
+          ],
+          "tokens_per_sec": 175411.09387436107,
+          "mean_power_w": 981.4007407407407,
+          "tok_per_sec_per_watt": 178.73544067427997,
+          "step0_loss": 1.3330156803131104,
+          "step0_loss_diff_vs_fa4": 1.1920928955078125e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 3.9868951327454827,
+          "speedup_vs_cudnn_pct": 6.329190850030253,
+          "eff_gain_vs_fa4_pct": 2.6649069315979768
+        },
+        "our_tlx_fast": {
+          "ms_per_step": 185.5352986653646,
+          "round_ms": [
+            185.26070149739584,
+            185.5352986653646,
+            185.7322794596354
+          ],
+          "tokens_per_sec": 176613.2926495085,
+          "mean_power_w": 977.261923076923,
+          "tok_per_sec_per_watt": 180.72257649560217,
+          "step0_loss": 1.3330156803131104,
+          "step0_loss_diff_vs_fa4": 1.1920928955078125e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 4.699580489177446,
+          "speedup_vs_cudnn_pct": 7.057929381778316,
+          "eff_gain_vs_fa4_pct": 3.806309629277105
+        }
+      }
+    },
+    "dit_dense_32k_mha": {
+      "tokens_per_step": 32768,
+      "backends": {
+        "cudnn": {
+          "ms_per_step": 273.77301025390625,
+          "round_ms": [
+            273.77301025390625,
+            273.72780354817706,
+            275.43922932942706
+          ],
+          "tokens_per_sec": 119690.39595835199,
+          "mean_power_w": 974.5875000000001,
+          "tok_per_sec_per_watt": 122.81133911357573,
+          "step0_loss": 1.333014965057373,
+          "step0_loss_diff_vs_fa4": 2.384185791015625e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "fa4": {
+          "ms_per_step": 265.8251546223958,
+          "round_ms": [
+            265.0240071614583,
+            266.24997965494794,
+            265.8251546223958
+          ],
+          "tokens_per_sec": 123268.99629399968,
+          "mean_power_w": 977.5624324324324,
+          "tok_per_sec_per_watt": 126.09833623339432,
+          "step0_loss": 1.333014726638794,
+          "step0_loss_diff_vs_fa4": 0.0,
+          "trips": 0,
+          "trip_rate_pct": 0.0
+        },
+        "our_tlx_safe": {
+          "ms_per_step": 252.837890625,
+          "round_ms": [
+            253.0595499674479,
+            252.837890625,
+            252.36346435546875
+          ],
+          "tokens_per_sec": 129600.82809977366,
+          "mean_power_w": 976.6725714285715,
+          "tok_per_sec_per_watt": 132.69629135812377,
+          "step0_loss": 1.3330156803131104,
+          "step0_loss_diff_vs_fa4": 9.5367431640625e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 5.136597194863501,
+          "speedup_vs_cudnn_pct": 8.28005627525048,
+          "eff_gain_vs_fa4_pct": 5.23238872281182
+        },
+        "our_tlx_fast": {
+          "ms_per_step": 251.5167236328125,
+          "round_ms": [
+            251.8855183919271,
+            250.33941650390625,
+            251.5167236328125
+          ],
+          "tokens_per_sec": 130281.59530194012,
+          "mean_power_w": 962.1335135135135,
+          "tok_per_sec_per_watt": 135.40906066786775,
+          "step0_loss": 1.3330156803131104,
+          "step0_loss_diff_vs_fa4": 9.5367431640625e-07,
+          "trips": 0,
+          "trip_rate_pct": 0.0,
+          "speedup_vs_fa4_pct": 5.6888586901569616,
+          "speedup_vs_cudnn_pct": 8.848829731730113,
+          "eff_gain_vs_fa4_pct": 7.383701254583008
+        }
+      }
+    }
+  }
+}

@@ -29,6 +29,9 @@ Measured head-to-head on live B200 ([`results_ablations_and_gqa.json`](results_a
 - **Real 200-Step Llama/Qwen Transformer Training ([`results_train_validation.json`](results_train_validation.json)):** 6-layer Causal LM (`d=2048, H_q=16, d_head=128, N=2048`, RoPE, SwiGLU, RMSNorm):
   - **4:1 GQA + QK-Norm:** `0 / 19,200` (`0.0000%`) trips, loss `9.1755 → 6.2386` vs FA4 `6.2387` (`max |Δloss| = 5.41e-4`, `mean = 9.63e-5`).
   - **MHA + No QK-Norm:** `701 / 76,800` (`0.9128%`) trips (catching unconstrained logit drift in Layers 2 & 4 with `< 1.8%` step overhead), loss `9.1762 → 6.2386` vs FA4 `6.2386` (`max |Δloss| = 1.79e-3`, `mean = 9.71e-5`, closer to FP32 SDPA than FA4!).
+- **End-to-End Long-Context Training Speedup (`N=16K–32K`, [`results_longctx_train.json`](results_longctx_train.json)):** Full 6-layer training step (fwd + loss + bwd + grad clip + AdamW, 3 interleaved rounds, `safe_fallback=True` / `fast`):
+  - **LLM Causal `16K–32K` (GQA 4:1 & MHA):** **`+2.03%` to `+4.32%`** full-step wall-clock speedup over FA4 (**`+3.44%` to `+5.30%`** over cuDNN 9.x), **`+2.01%` to `+3.69%`** `tok/s/W`.
+  - **Video DiT Dense `16K–32K` (MHA):** **`+3.99%` to `+5.69%`** full-step wall-clock speedup over FA4 (**`+6.33%` to `+8.85%`** over cuDNN 9.x), **`+2.66%` to `+7.38%`** `tok/s/W`, `0` trips, `≤ 9.5e-7` step-0 loss delta.
 - **Silicon-Level Attribution & Formal Proofs:**
   - **[`docs/HARDWARE_ATTRIBUTION.md`](docs/HARDWARE_ATTRIBUTION.md):** Real Nsight Compute (`ncu --clock-control none`) PMU counters proving a **102× L2 hit-rate jump** (`0.30% → 30.69%`) from L2-grouped CLC at `N=1024`, **`83.50%` active Tensor Core cycles** (`+8.0 pp` vs FA4, `+8.6 pp` vs cuDNN) at `N=4096 causal_fwd`, **`87.4%` of sustained BF16 peak**, and **`+34.8%` higher `TFLOP/s/W`** than FA4 at `N=16384 causal_bwd` (`788.1 W` vs `972.6 W`).
   - **[`docs/FORMAL_ERROR_ANALYSIS.md`](docs/FORMAL_ERROR_ANALYSIS.md):** Formal Theorems 1–4 + live B200 empirical verification (18K-point PTX curve, $O(1/\sqrt{i+1})$ causal forward decay, $\ln(N/(j+1))$ backward amplification, and **30/30** 2D scale×shift soundness map).
@@ -61,8 +64,9 @@ modal run modal_app.py --mode ncu_capture --out-json results_ncu_counters.json
 # 4. Formal error analysis empirical proofs (Theorems 1-4 + 30-point 2D soundness map):
 modal run modal_app.py --mode error_analysis --out-json results_error_analysis.json
 
-# 5. Real 200-step 6-layer Llama/Qwen Transformer training validation:
+# 5. Real 200-step 6-layer Llama/Qwen Transformer training validation + N=16K-32K E2E training benchmark:
 modal run modal_app.py --mode train_validation --out-json results_train_validation.json
+modal run modal_app.py --mode longctx_train --out-json results_longctx_train.json
 
 # 6. Full 6-permutation Section 6.1 prepared-launch & end-to-end 24-case benchmarks:
 modal run modal_app.py --mode bench --providers fa4_prep,tlx_2610_prep,our_tlx_prep --perms 6 --warmup 25 --rep 100 --out-json final_24case_6perm_prepared.json

@@ -224,3 +224,20 @@ Trained a 6-layer Llama/Qwen-style Causal LM (`d_model=2048, H_q=16, d_head=128,
 
 On `MHA + No QK-Norm`, unconstrained Layers 2 and 4 tripped the dynamic-range guard on `0.913%` of head evaluations (`per_layer = [0, 0, 382, 0, 319, 0]`); zero-sync Tensor-Core sparse recovery repaired those heads on-device with `< 1.8%` step overhead (`30.10 ms` vs `29.52 ms`), matching FA4 to `0.0000` final loss and tracking FP32 SDPA slightly closer than FA4 (`3.981e-2` vs `3.983e-2`).
 
+### 8B. End-to-End Long-Context Training Throughput & Energy Efficiency (`N=16K–32K` on B200)
+
+At `N=2048`, attention is only `~5%` of total Transformer step time (dominated by linear projections, SwiGLU MLP, cross-entropy, and AdamW), so end-to-end throughput is Amdahl-limited to parity with FA4. To measure real end-to-end training gains where attention becomes a major cost (`25%–54%` of step time), [`bench/bench_longctx_train.py`](bench/bench_longctx_train.py) benchmarks 5 full 6-layer training workloads (`d=2048, H_q=16, d_head=128, d_ff=5504, B·N=32,768 tok/step`, full forward + loss + backward + grad clip + AdamW, median of 3 interleaved rounds × 12 steps, 20 Hz `nvidia-smi` power sampling, [`results_longctx_train.json`](results_longctx_train.json)):
+
+| Workload (`6L, B·N=32,768`) | `cuDNN 9.x` (`ms/step`) | `FA4` (`ms/step`) | **`our_tlx (safe)`** | **`our_tlx (fast)`** | Safe vs FA4 / cuDNN | Fast vs FA4 / cuDNN | Safe `tok/s/W` vs FA4 | `trips` / `Δloss₀` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **LLM Causal `16K` GQA 4:1** (`B=2`) | `145.38` | `143.41` | **`140.55`** (`233.1K`) | **`140.07`** (`233.9K`) | **+2.03% / +3.44%** | **+2.38% / +3.79%** | **+3.69%** (`244.8`) | `0` / `2.1e-5` |
+| **LLM Causal `32K` GQA 4:1** (`B=1`) | `182.67` | `179.25` | **`174.39`** (`187.9K`) | **`174.57`** (`187.7K`) | **+2.79% / +4.75%** | **+2.68% / +4.64%** | **+2.01%** (`193.0`) | `0` / `9.5e-6` |
+| **LLM Causal `32K` MHA** (`B=1`) | `202.58` | `200.69` | **`193.60`** (`169.3K`) | **`192.39`** (`170.3K`) | **+3.66% / +4.64%** | **+4.32% / +5.30%** | **+2.34%** (`173.9`) | `0` / `9.5e-7` |
+| **DiT Dense `16K` MHA** (`B=2`) | `198.63` | `194.25` | **`186.81`** (`175.4K`) | **`185.54`** (`176.6K`) | **+3.99% / +6.33%** | **+4.70% / +7.06%** | **+2.66%** (`178.7`) | `0` / `1.2e-7` |
+| **DiT Dense `32K` MHA** (`B=1`) | `273.77` | `265.83` | **`252.84`** (`129.6K`) | **`251.52`** (`130.3K`) | **+5.14% / +8.28%** | **+5.69% / +8.85%** | **+5.23%** (`132.7`) | `0` / `9.5e-7` |
+
+- **5 / 5 end-to-end training sweep** across every single interleaved round (zero round overlap with FA4 or cuDNN 9.x), with `0` recovery trips and `≤ 2.1e-5` initial loss parity.
+- **Exact Amdahl's Law match:** On `DiT Dense 32K MHA`, non-attention cost is `~122.7 ms` (`46%`) and attention is `~143.1 ms` (`54%` of step); `our_tlx` trims `13.0–14.3 ms/step` off FA4 (`20.9–22.3 ms/step` off cuDNN), delivering **`+5.14%` to `+5.69%` full-step wall-clock speedup over FA4** (**`+8.28%` to `+8.85%` over cuDNN 9.x**) and **`+5.23%` to `+7.38%` higher `tok/s/W`** (`132.7–135.4` vs `126.1 tok/s/W`).
+- **Near-zero production safety tax:** At `32K`, `safe_fallback=True` adds `≤ 0.65%` step time over `safe_fallback=False` (`0.0%` within noise on `llm_causal_32k_gqa4`, `0.52%` on `dit_dense_32k_mha`).
+
+

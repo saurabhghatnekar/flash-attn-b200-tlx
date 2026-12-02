@@ -684,6 +684,15 @@ def remote_train_validation(num_steps: int = 200) -> dict:
     return run_train_validation(num_steps=num_steps)
 
 
+@app.function(image=image, gpu="B200", timeout=1800)
+def remote_longctx_train() -> dict:
+    """Benchmark full 6-layer long-context LLM (16K/32K causal) & Video DiT (16K/32K dense) training steps on B200."""
+    sys.path.insert(0, "/root/project")
+    from bench.bench_longctx_train import run_longctx_train_bench
+
+    return run_longctx_train_bench()
+
+
 @app.local_entrypoint()
 def main(
     mode: str = "probe",
@@ -732,6 +741,10 @@ def main(
             Path(out_json).write_text(json.dumps(res, indent=2))
     elif mode == "train_validation":
         res = remote_train_validation.remote(num_steps=200)
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "longctx_train":
+        res = remote_longctx_train.remote()
         if out_json:
             Path(out_json).write_text(json.dumps(res, indent=2))
     elif mode == "diag_23":
