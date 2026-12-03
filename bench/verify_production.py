@@ -101,6 +101,12 @@ def run_production_verification() -> dict:
         km = km * 0.1 - 5.0
         scenarios.append(("shift_underflow", qm, km, vm, dom, B * H_kv))
 
+        # (g) single-head negative outlier (s_2 ~ -494 on key 20 + std=5.5 spikes -> ONLY head (0,3) trips = 1/32!)
+        qneg, kneg, vneg, doneg = make_inputs(B, N, H_q, D, seed=17, device="cuda")
+        qneg[0, 300, 3, :] = 5.5
+        kneg[0, 20, 3, :] = -5.5
+        scenarios.append(("neg_outlier_m500", qneg, kneg, vneg, doneg, 1))
+
         for sc_name, q_in, k_in, v_in, do_in, expected_trips in scenarios:
             q_s.copy_(q_in)
             k_s.copy_(k_in)
@@ -131,9 +137,11 @@ def run_production_verification() -> dict:
         torch.cuda.empty_cache()
 
     # =========================================================================
-    # 2. Fast-Path Overhead of Zero-Sync `safe_fallback=True` vs `False`
+    # 2. Fast-Path Overhead of Zero-Sync `safe_fallback=True` vs `False` (Interleaved 3 Rounds)
     # =========================================================================
-    print("\n=== 2. FAST-PATH OVERHEAD (safe_fallback=True vs False, Prepared Launch) ===")
+    print("\n=== 2. FAST-PATH OVERHEAD (safe_fallback=True vs False, Interleaved Prepared Launch) ===")
+    import statistics
+
     l2_buf = torch.empty(64 * 1024 * 1024, dtype=torch.int32, device="cuda")
     for N_t, B_t in SEQLENS_AND_BATCHES:
         q, k, v, do = make_inputs(B_t, N_t, 16, 128, seed=0, device="cuda")
@@ -147,10 +155,22 @@ def run_production_verification() -> dict:
             lb_on, _, _, _ = prepare_flash_tlx_bwd(
                 q, k, v, o_on, do, il_on, causal=causal, safe_fallback=True, fail_mask=fm_on
             )
-            ms_f_off = time_fn_cuda_events(lf_off, warmup=15, rep=50, l2_flush_buf=l2_buf)
-            ms_f_on = time_fn_cuda_events(lf_on, warmup=15, rep=50, l2_flush_buf=l2_buf)
-            ms_b_off = time_fn_cuda_events(lb_off, warmup=15, rep=50, l2_flush_buf=l2_buf)
-            ms_b_on = time_fn_cuda_events(lb_on, warmup=15, rep=50, l2_flush_buf=l2_buf)
+            f_off_r, f_on_r, b_off_r, b_on_r = [], [], [], []
+            for r_i in range(3):
+                if r_i % 2 == 0:
+                    f_off_r.append(time_fn_cuda_events(lf_off, warmup=15, rep=50, l2_flush_buf=l2_buf))
+                    f_on_r.append(time_fn_cuda_events(lf_on, warmup=15, rep=50, l2_flush_buf=l2_buf))
+                    b_off_r.append(time_fn_cuda_events(lb_off, warmup=15, rep=50, l2_flush_buf=l2_buf))
+                    b_on_r.append(time_fn_cuda_events(lb_on, warmup=15, rep=50, l2_flush_buf=l2_buf))
+                else:
+                    f_on_r.append(time_fn_cuda_events(lf_on, warmup=15, rep=50, l2_flush_buf=l2_buf))
+                    f_off_r.append(time_fn_cuda_events(lf_off, warmup=15, rep=50, l2_flush_buf=l2_buf))
+                    b_on_r.append(time_fn_cuda_events(lb_on, warmup=15, rep=50, l2_flush_buf=l2_buf))
+                    b_off_r.append(time_fn_cuda_events(lb_off, warmup=15, rep=50, l2_flush_buf=l2_buf))
+            ms_f_off = statistics.median(f_off_r)
+            ms_f_on = statistics.median(f_on_r)
+            ms_b_off = statistics.median(b_off_r)
+            ms_b_on = statistics.median(b_on_r)
             f_pct = (ms_f_on - ms_f_off) / ms_f_off * 100.0
             b_pct = (ms_b_on - ms_b_off) / ms_b_off * 100.0
             key = f"N{N_t}_{mask_name}"

@@ -37,7 +37,7 @@ from triton.language.extra.subtile_ops import _split_n_2D
 from triton.language.extra.tlx.warp_spec import get_bufidx_phase
 from triton.tools.tensor_descriptor import TensorDescriptor
 
-from kernels.flash_tlx_fwd import _ensure_allocator, _get_sm_count, _s2_exp2_bf16
+from kernels.flash_tlx_fwd import _ensure_allocator, _get_sm_count, _s2_exp2_bf16, _s2_exp2_bf16_clamped
 from kernels.flash_tlx_recovery import (
     _bwd_sparse_recovery_dkv_bshd,
     _bwd_sparse_recovery_dq_delta_bshd,
@@ -121,19 +121,22 @@ def _bwd_preprocess_bshd(
     off_d = tl.arange(0, HEAD_DIM)
 
     # BSHD strides: (N_CTX * N_HEAD * HEAD_DIM, N_HEAD * HEAD_DIM, HEAD_DIM, 1)
+    # Use int64 base offsets so B * N_CTX * N_HEAD * HEAD_DIM >= 2^31 never wraps.
     row_stride: tl.constexpr = N_HEAD * HEAD_DIM
-    base = off_b * (N_CTX * row_stride) + off_h * HEAD_DIM
-    ptrs = base + off_m[:, None] * row_stride + off_d[None, :]
+    off_b64 = off_b.to(tl.int64)
+    off_hz64 = off_hz.to(tl.int64)
+    base = off_b64 * N_CTX * row_stride + off_h * HEAD_DIM
+    ptrs = base + off_m.to(tl.int64)[:, None] * row_stride + off_d[None, :]
 
     o = tl.load(O + ptrs).to(tl.float32)
     do = tl.load(DO + ptrs).to(tl.float32)
-    inv_l = tl.load(INV_L + off_hz * N_CTX + off_m)
+    inv_l = tl.load(INV_L + off_hz64 * N_CTX + off_m)
 
     do_scaled_bf16 = (do * inv_l[:, None]).to(tl.bfloat16)
     tl.store(DO_SCALED + ptrs, do_scaled_bf16)
 
     delta = tl.sum(o * do_scaled_bf16.to(tl.float32), axis=1)
-    tl.store(DELTA + off_hz * N_CTX + off_m, delta)
+    tl.store(DELTA + off_hz64 * N_CTX + off_m, delta)
 
     if ZERO_DQ:
         if CAUSAL_SKIP_PREFIX_ZERO:
@@ -172,11 +175,13 @@ def _bwd_prefix_delta_bshd(
     N_HEAD_KV: tl.constexpr = N_HEAD // GQA_RATIO
     q_row_stride: tl.constexpr = N_HEAD * HEAD_DIM
     kv_row_stride: tl.constexpr = N_HEAD_KV * HEAD_DIM
-    q_base = off_b * (N_CTX * q_row_stride) + off_h * HEAD_DIM
-    kv_base = off_b * (N_CTX * kv_row_stride) + (off_h // GQA_RATIO) * HEAD_DIM
+    off_b64 = off_b.to(tl.int64)
+    hz64 = hz.to(tl.int64)
+    q_base = off_b64 * N_CTX * q_row_stride + off_h * HEAD_DIM
+    kv_base = off_b64 * N_CTX * kv_row_stride + (off_h // GQA_RATIO) * HEAD_DIM
 
-    q = tl.load(Q + q_base + row[:, None] * q_row_stride + dim[None, :])
-    k = tl.load(K + kv_base + key[:, None] * kv_row_stride + dim[None, :])
+    q = tl.load(Q + q_base + row.to(tl.int64)[:, None] * q_row_stride + dim[None, :])
+    k = tl.load(K + kv_base + key.to(tl.int64)[:, None] * kv_row_stride + dim[None, :])
     qk = tl.dot(q, tl.trans(k))
     p = tl.where(
         key[None, :] <= row[:, None],
@@ -184,11 +189,11 @@ def _bwd_prefix_delta_bshd(
         0.0,
     )
     p_f = p.to(tl.bfloat16).to(tl.float32)
-    do_s = tl.load(DO_SCALED + q_base + row[:, None] * q_row_stride + dim[None, :])
-    v = tl.load(V + kv_base + key[:, None] * kv_row_stride + dim[None, :])
+    do_s = tl.load(DO_SCALED + q_base + row.to(tl.int64)[:, None] * q_row_stride + dim[None, :])
+    v = tl.load(V + kv_base + key.to(tl.int64)[:, None] * kv_row_stride + dim[None, :])
     dp = tl.dot(do_s, tl.trans(v))
     delta = tl.sum(p_f * dp, axis=1) / tl.sum(p_f, axis=1)
-    tl.store(DELTA + hz * N_CTX + row, delta)
+    tl.store(DELTA + hz64 * N_CTX + row, delta)
 
 
 @triton.jit
@@ -227,13 +232,15 @@ def _bwd_prefix_dv_residual_bshd(
     off_hkv = off_hq // GQA_RATIO
     q_row_stride: tl.constexpr = N_HEAD * HEAD_DIM
     kv_row_stride: tl.constexpr = N_HEAD_KV * HEAD_DIM
-    q_base = off_b * (N_CTX * q_row_stride) + off_hq * HEAD_DIM
-    kv_base = off_b * (N_CTX * kv_row_stride) + off_hkv * HEAD_DIM
+    off_b64 = off_b.to(tl.int64)
+    hz_q64 = hz_q.to(tl.int64)
+    q_base = off_b64 * N_CTX * q_row_stride + off_hq * HEAD_DIM
+    kv_base = off_b64 * N_CTX * kv_row_stride + off_hkv * HEAD_DIM
 
     idx = tl.arange(0, PREFIX_N)
     dim = tl.arange(0, HEAD_DIM)
-    q_ptrs = q_base + idx[:, None] * q_row_stride + dim[None, :]
-    kv_ptrs = kv_base + idx[:, None] * kv_row_stride + dim[None, :]
+    q_ptrs = q_base + idx.to(tl.int64)[:, None] * q_row_stride + dim[None, :]
+    kv_ptrs = kv_base + idx.to(tl.int64)[:, None] * kv_row_stride + dim[None, :]
 
     k = tl.load(K + kv_ptrs)
     q = tl.load(Q + q_ptrs)
@@ -245,7 +252,7 @@ def _bwd_prefix_dv_residual_bshd(
     l_exact = tl.sum(p_exact, axis=0)
     P_exact = p_exact / l_exact[None, :]
 
-    inv_l = tl.load(INV_L + hz_q * N_CTX + idx)
+    inv_l = tl.load(INV_L + hz_q64 * N_CTX + idx)
     do = tl.load(DO + q_ptrs)
     do_scaled = tl.load(DO_SCALED + q_ptrs)
 
@@ -261,7 +268,7 @@ def _bwd_prefix_dv_residual_bshd(
 
     # 2) Exact dK residual on keys 0..PREFIX_N-1
     v = tl.load(V + kv_ptrs)
-    delta_approx = tl.load(DELTA + hz_q * N_CTX + idx)
+    delta_approx = tl.load(DELTA + hz_q64 * N_CTX + idx)
     dp_exact = tl.dot(v, tl.trans(do))
     D_exact = tl.sum(P_exact * dp_exact, axis=0)
     ds_exact = P_exact * (dp_exact - D_exact[None, :])
@@ -371,7 +378,7 @@ def _bwd_decode_task(
     start_n = base_start_n + cluster_cta_rank
     start_m = (base_start_n * 128) if CAUSAL else 0
     num_steps = (N_CTX - start_m) // 128
-    off_chz = (batch_head * N_CTX).to(tl.int64)
+    off_chz = batch_head.to(tl.int64) * N_CTX
     start_block_n = start_n * 128
     return kv_pair, start_n, head, batch, off_chz, start_m, num_steps, start_block_n
 
@@ -410,13 +417,17 @@ def _bwd_compute_loop_2cta(
     CAUSAL: tl.constexpr,
     HAS_TAIL_MASK: tl.constexpr = False,
     ACTUAL_N=0,
+    CLAMP_EXP: tl.constexpr = False,
 ):
     _BF16_FIXED_GAUGE: tl.constexpr = 4.055517269
     _EXP2_BF16_BIAS: tl.constexpr = 126.0
     _EXP2_BF16_SCALE: tl.constexpr = 128.0
     _EXP2_MAGIC: tl.constexpr = 12582912.0
+    _EXP2_CLAMP_SPAN: tl.constexpr = 31488.0
     _A2 = qk_scale * _EXP2_BF16_SCALE
     _B2M: tl.constexpr = _EXP2_MAGIC + _EXP2_BF16_SCALE * (_EXP2_BF16_BIAS - _BF16_FIXED_GAUGE)
+    _A2_SAT = qk_scale * (_EXP2_BF16_SCALE / _EXP2_CLAMP_SPAN)
+    _B2M_SAT: tl.constexpr = 15609.0 / _EXP2_CLAMP_SPAN  # matches fp32(_B2M) - _EXP2_MAGIC
 
     DP_READ_DONE_BAR: tl.constexpr = 11
     NUM_COMPUTE_THREADS: tl.constexpr = 8 * 32
@@ -450,11 +461,17 @@ def _bwd_compute_loop_2cta(
                     sT = _apply_causal_mask_neg_inf_left(qkT * qk_scale - _BF16_FIXED_GAUGE, col_limit_left, 128)
                     p_h = tl.math.exp2(sT).to(tl.bfloat16)
                 else:
-                    p_h = _s2_exp2_bf16(qkT, _A2, _B2M)
+                    if CLAMP_EXP:
+                        p_h = _s2_exp2_bf16_clamped(qkT, _A2_SAT, _B2M_SAT)
+                    else:
+                        p_h = _s2_exp2_bf16(qkT, _A2, _B2M)
                     p_h = _apply_causal_mask_zero_bf16_left(p_h, col_limit_left, 128)
             else:
                 # 100% branchless packed BF16 exp2 (zero MUFU.EX2!)
-                p_h = _s2_exp2_bf16(qkT, _A2, _B2M)
+                if CLAMP_EXP:
+                    p_h = _s2_exp2_bf16_clamped(qkT, _A2_SAT, _B2M_SAT)
+                else:
+                    p_h = _s2_exp2_bf16(qkT, _A2, _B2M)
 
             if HAS_TAIL_MASK:
                 p_h = tl.where(offs_n[:, None] < ACTUAL_N, p_h, 0.0).to(tl.bfloat16)
@@ -954,6 +971,7 @@ def _bwd_2cta_unified_kernel(
     GQA_RATIO: tl.constexpr = 1,
     HAS_TAIL_MASK: tl.constexpr = False,
     ACTUAL_N=0,
+    CLAMP_EXP: tl.constexpr = False,
 ):
     _RCP_LN2: tl.constexpr = 1.4426950408889634
     qk_scale = sm_scale * _RCP_LN2
@@ -1099,6 +1117,7 @@ def _bwd_2cta_unified_kernel(
                     CAUSAL,
                     HAS_TAIL_MASK,
                     ACTUAL_N,
+                    CLAMP_EXP,
                 )
                 kv_buf_id, kv_phase = get_bufidx_phase(task_iter, 1)
                 kv_head = head // GQA_RATIO
@@ -1422,6 +1441,43 @@ def _select_bwd_config(B: int, H: int, N: int, causal: bool, sched_override: str
         return 1, 4, 2
 
 
+def _validate_bwd_inputs(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    o: torch.Tensor,
+    do: torch.Tensor,
+    inv_l: torch.Tensor,
+) -> tuple[int, int, int, int, int]:
+    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4 or o.ndim != 4 or do.ndim != 4:
+        raise ValueError(
+            f"Expected 4D [B, N, H, D] tensors, got q={q.shape}, k={k.shape}, v={v.shape}, o={o.shape}, do={do.shape}"
+        )
+    if not (q.is_cuda and k.is_cuda and v.is_cuda and o.is_cuda and do.is_cuda and inv_l.is_cuda):
+        raise ValueError("flash_tlx_bwd requires CUDA tensors on an NVIDIA Blackwell (sm_100a) GPU")
+    if not (q.device == k.device == v.device == o.device == do.device == inv_l.device):
+        raise ValueError("All backward input tensors must reside on the same CUDA device")
+    if not (q.dtype == k.dtype == v.dtype == o.dtype == do.dtype == torch.bfloat16):
+        raise ValueError(f"flash_tlx_bwd supports torch.bfloat16 inputs only, got q={q.dtype}, do={do.dtype}")
+    if inv_l.dtype != torch.float32:
+        raise ValueError(f"inv_l must be torch.float32, got {inv_l.dtype}")
+    if not (q.is_contiguous() and k.is_contiguous() and v.is_contiguous() and o.is_contiguous() and do.is_contiguous() and inv_l.is_contiguous()):
+        raise ValueError("prepare_flash_tlx_bwd requires contiguous tensors; call .contiguous() or use flash_tlx_attn()")
+    B, N, H_q, D = q.shape
+    B_k, N_k, H_kv, D_k = k.shape
+    if B <= 0 or N <= 0 or H_q <= 0 or H_kv <= 0:
+        raise ValueError(f"Batch, seqlen, and head counts must be positive, got q={q.shape}, k={k.shape}")
+    if B != B_k or N != N_k or k.shape != v.shape or q.shape != o.shape or q.shape != do.shape:
+        raise ValueError(f"Incompatible shapes: q={q.shape}, k={k.shape}, v={v.shape}, o={o.shape}, do={do.shape}")
+    if inv_l.shape != (B, H_q, N):
+        raise ValueError(f"Expected inv_l shape {(B, H_q, N)}, got {tuple(inv_l.shape)}")
+    if D != 128 or D_k != 128:
+        raise ValueError(f"flash_tlx_bwd currently specializes to head_dim=128, got D={D}, D_k={D_k}")
+    if H_q % H_kv != 0:
+        raise ValueError(f"H_q ({H_q}) must be divisible by H_kv ({H_kv})")
+    return B, N, H_q, H_kv, D
+
+
 def prepare_flash_tlx_bwd(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -1441,21 +1497,23 @@ def prepare_flash_tlx_bwd(
     Supports MHA & GQA/MQA (`H_q % H_kv == 0`), arbitrary sequence lengths `N`, and
     zero-sync per-KV-head device-side sparse IEEE FP32 recovery when `safe_fallback=True`.
     """
-    B, N, H_q, D = q.shape
-    B_k, N_k, H_kv, D_k = k.shape
-    assert B == B_k and N == N_k and D == D_k == 128 and H_q % H_kv == 0
-    assert k.shape == v.shape and q.shape == o.shape == do.shape
-    assert q.is_contiguous() and k.is_contiguous() and v.is_contiguous() and o.is_contiguous() and do.is_contiguous()
+    B, N, H_q, H_kv, D = _validate_bwd_inputs(q, k, v, o, do, inv_l)
     gqa_ratio = H_q // H_kv
     needs_pad = (N % 512) != 0
     N_pad = triton.cdiv(N, 512) * 512 if needs_pad else N
 
     if safe_fallback:
         fail_mask = fail_mask if fail_mask is not None else getattr(inv_l, "_tlx_fail_mask", None)
-        assert fail_mask is not None, (
-            "safe_fallback=True requires inv_l produced by flash_tlx_fwd(..., safe_fallback=True) "
-            "or an explicit fail_mask tensor of shape (B * H_kv,)"
-        )
+        if fail_mask is None:
+            raise ValueError(
+                "safe_fallback=True requires inv_l produced by flash_tlx_fwd(..., safe_fallback=True) "
+                "or an explicit fail_mask tensor of shape (B * H_kv + 1,)"
+            )
+        if fail_mask.numel() < B * H_kv + 1 or fail_mask.device != q.device:
+            raise ValueError(
+                f"fail_mask must reside on {q.device} with >= {B * H_kv + 1} int32 elements, "
+                f"got shape={tuple(fail_mask.shape)} on {fail_mask.device}"
+            )
     use_recovery = safe_fallback and (fail_mask is not None)
 
     scale = (1.0 / math.sqrt(D)) if sm_scale is None else sm_scale
@@ -1617,6 +1675,7 @@ def prepare_flash_tlx_bwd(
             GQA_RATIO=gqa_ratio,
             HAS_TAIL_MASK=needs_pad,
             ACTUAL_N=N,
+            CLAMP_EXP=use_recovery,
             num_warps=8,
             num_stages=1,
             ctas_per_cga=(2, 1, 1),
@@ -1709,19 +1768,21 @@ def flash_tlx_bwd(
     fail_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Unified 2-CTA TLX backward pass for [B, N, H_q/H_kv, d] BSHD tensors (zero CPU sync)."""
-    launch, dq, dk, dv = prepare_flash_tlx_bwd(
-        q,
-        k,
-        v,
-        o,
-        do,
-        inv_l,
-        causal=causal,
-        sm_scale=sm_scale,
-        sched_override=sched_override,
-        epilogue_override=epilogue_override,
-        safe_fallback=safe_fallback,
-        fail_mask=fail_mask,
-    )
-    launch()
+    _validate_bwd_inputs(q, k, v, o, do, inv_l)
+    with torch.cuda.device(q.device):
+        launch, dq, dk, dv = prepare_flash_tlx_bwd(
+            q,
+            k,
+            v,
+            o,
+            do,
+            inv_l,
+            causal=causal,
+            sm_scale=sm_scale,
+            sched_override=sched_override,
+            epilogue_override=epilogue_override,
+            safe_fallback=safe_fallback,
+            fail_mask=fail_mask,
+        )
+        launch()
     return dq, dk, dv

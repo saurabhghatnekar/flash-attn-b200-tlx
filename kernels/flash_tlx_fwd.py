@@ -76,24 +76,30 @@ def _s2_exp2_bf16(x, a2, b2m, _semantic=None):
 
 
 @core.builtin
-def _s2_exp2_bf16_clamped(x, a2, b2m, _semantic=None):
-    """Anti-wrap variant of _s2_exp2_bf16 clamping v0/v1 <= 12614400.0 (s_2 <= 120.0 -> 0x4B407B00).
+def _s2_exp2_bf16_clamped(x, a2_sat, b2m_sat, _semantic=None):
+    """Hardware-saturated two-sided anti-wrap _s2_exp2_bf16 (ZERO FMNMX instructions!).
 
-    Guarantees any large/outlier/NaN logit maps to 2^119 (~6.6e35) instead of wrapping to negative/zero,
-    so the epilogue l_i certificate catches 100% of out-of-gauge inputs with zero inner-loop reductions.
+    Folds BOTH lower and upper range clamps into `fma.rn.sat.f32` ([0.0, 1.0] hardware
+    saturation) followed by a single packed `fma.rn.f32x2` mapping [0, 1] -> [0x4B400000,
+    0x4B407B00] (span = 31488.0 = 0x46F60000, magic = 12582912.0 = 0x4B400000):
+      - s_2 >= 124.06 (incl. +inf) -> u=1.0 -> 0x4B407B00 -> bf16(1.3915e36) >> 1e6 (trips overflow)
+      - s_2 <= -121.94 (incl. -inf, -500) -> u=0.0 -> 0x4B400000 -> ~4.316e-39 (zero borrow-wrap)
+      - All-NaN query row -> u=0.0 -> l_i <= 1.4e-34 << 1e-7 (trips underflow)
+    Callers pass pre-scaled `a2_sat = qk_scale * (128.0 / 31488.0)` and
+    `b2m_sat = 15609.0 / 31488.0` (matching FP32 `_B2M - _EXP2_MAGIC = 15609.0` bit-for-bit).
     """
     return core.inline_asm_elementwise(
         """
         {
-            .reg .b64 ra, rb, rc, rd;
+            .reg .b64 rd, rspan, rmag;
             .reg .b32 v0, v1, pk, uu, mk, c0;
-            mov.b64 ra, { $1, $2 };
-            mov.b64 rb, { $3, $4 };
-            mov.b64 rc, { $5, $6 };
-            fma.rn.f32x2 rd, ra, rb, rc;
+            fma.rn.sat.f32 v0, $1, $3, $5;
+            fma.rn.sat.f32 v1, $2, $4, $6;
+            mov.b64 rd, { v0, v1 };
+            mov.b64 rspan, 0x46f6000046f60000;
+            mov.b64 rmag,  0x4b4000004b400000;
+            fma.rn.f32x2 rd, rd, rspan, rmag;
             mov.b64 { v0, v1 }, rd;
-            min.f32 v0, v0, 0f4b407b00;
-            min.f32 v1, v1, 0f4b407b00;
             prmt.b32 pk, v0, v1, 0x5410;
             mov.b32 mk, 0x00400040;
             add.s16x2 uu, pk, mk;
@@ -103,7 +109,7 @@ def _s2_exp2_bf16_clamped(x, a2, b2m, _semantic=None):
         }
         """,
         "=r,r,r,r,r,r,r",
-        [x, a2, b2m],
+        [x, a2_sat, b2m_sat],
         dtype=core.bfloat16,
         is_pure=True,
         pack=2,
@@ -304,8 +310,11 @@ def _softmax_block_unmasked(
     _EXP2_MAGIC: tl.constexpr = 12582912.0
     _EXP2_BF16_SCALE: tl.constexpr = 128.0
     _EXP2_BF16_BIAS: tl.constexpr = 126.0
+    _EXP2_CLAMP_SPAN: tl.constexpr = 31488.0
     _A2 = qk_scale * _EXP2_BF16_SCALE
     _B2M: tl.constexpr = _EXP2_MAGIC + _EXP2_BF16_SCALE * (_EXP2_BF16_BIAS - _BF16_FIXED_GAUGE)
+    _A2_SAT = qk_scale * (_EXP2_BF16_SCALE / _EXP2_CLAMP_SPAN)
+    _B2M_SAT: tl.constexpr = 15609.0 / _EXP2_CLAMP_SPAN  # matches fp32(_B2M) - _EXP2_MAGIC
 
     tlx.barrier_wait(qk_bar, qk_phase)
     l_ij = tl.zeros([128], dtype=tl.float32)
@@ -315,7 +324,7 @@ def _softmax_block_unmasked(
     for fragment_id in tl.static_range(0, 4):
         qk_fragment = tlx.local_load(tlx.subslice(qk_tile, fragment_id * 32, 32))
         if CHECK_GAUGE:
-            p_h = _s2_exp2_bf16_clamped(qk_fragment, _A2, _B2M)
+            p_h = _s2_exp2_bf16_clamped(qk_fragment, _A2_SAT, _B2M_SAT)
         else:
             p_h = _s2_exp2_bf16(qk_fragment, _A2, _B2M)
         if fragment_id == 0:
@@ -389,8 +398,11 @@ def _softmax_block_causal_diag(
     _EXP2_MAGIC: tl.constexpr = 12582912.0
     _EXP2_BF16_SCALE: tl.constexpr = 128.0
     _EXP2_BF16_BIAS: tl.constexpr = 126.0
+    _EXP2_CLAMP_SPAN: tl.constexpr = 31488.0
     _A2 = qk_scale * _EXP2_BF16_SCALE
     _B2M: tl.constexpr = _EXP2_MAGIC + _EXP2_BF16_SCALE * (_EXP2_BF16_BIAS - _BF16_FIXED_GAUGE)
+    _A2_SAT = qk_scale * (_EXP2_BF16_SCALE / _EXP2_CLAMP_SPAN)
+    _B2M_SAT: tl.constexpr = 15609.0 / _EXP2_CLAMP_SPAN  # matches fp32(_B2M) - _EXP2_MAGIC
 
     tlx.barrier_wait(qk_bar, qk_phase)
     l_ij = tl.zeros([128], dtype=tl.float32)
@@ -412,7 +424,7 @@ def _softmax_block_causal_diag(
             p_h = tl.math.exp2(s_masked).to(tl.bfloat16)
         else:
             if CHECK_GAUGE:
-                p_h = _s2_exp2_bf16_clamped(qk_fragment, _A2, _B2M)
+                p_h = _s2_exp2_bf16_clamped(qk_fragment, _A2_SAT, _B2M_SAT)
             else:
                 p_h = _s2_exp2_bf16(qk_fragment, _A2, _B2M)
             p_h = tl.map_elementwise(_mask_zero_bf16_right_fwd, p_h, col_limit_right, s32, i32)
@@ -610,7 +622,7 @@ def _finalize_group_o(
         if tl.sum(bad_rows.to(tl.int32), axis=0) != 0:
             tl.store(GAUGE_FLAG + (off_hz // GQA_RATIO), 1)
             tl.store(GAUGE_FLAG + NUM_KV_HEADS, 1)
-    tl.store(M + off_hz * N_CTX + offs_m, inv_l)
+    tl.store(M + off_hz.to(tl.int64) * N_CTX + offs_m, inv_l)
 
 
 # ---------------------------------------------------------------------------
@@ -1878,7 +1890,7 @@ _ALLOCATOR_SET = False
 
 
 def _get_sm_count(device: torch.device) -> int:
-    idx = device.index if device.index is not None else 0
+    idx = device.index if device.index is not None else torch.cuda.current_device()
     cnt = _SM_COUNT_CACHE.get(idx)
     if cnt is None:
         cnt = torch.cuda.get_device_properties(idx).multi_processor_count
@@ -1887,7 +1899,7 @@ def _get_sm_count(device: torch.device) -> int:
 
 
 def _alloc_fn(size: int, align: int, _):
-    return torch.empty(size, dtype=torch.int8, device="cuda")
+    return torch.empty(size, dtype=torch.int8, device=torch.cuda.current_device())
 
 
 def _ensure_allocator():
@@ -1948,6 +1960,30 @@ def _select_fwd_config(N: int, causal: bool, override_mode: str = "auto"):
         return "2cta_m512", 3, False, 176, False
 
 
+def _validate_fwd_inputs(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> tuple[int, int, int, int, int]:
+    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
+        raise ValueError(f"Expected 4D [B, N, H, D] tensors, got q={q.shape}, k={k.shape}, v={v.shape}")
+    if not (q.is_cuda and k.is_cuda and v.is_cuda):
+        raise ValueError("flash_tlx_fwd requires CUDA tensors on an NVIDIA Blackwell (sm_100a) GPU")
+    if not (q.device == k.device == v.device):
+        raise ValueError(f"q, k, v must be on the same CUDA device, got {q.device}, {k.device}, {v.device}")
+    if not (q.dtype == k.dtype == v.dtype == torch.bfloat16):
+        raise ValueError(f"flash_tlx_fwd currently supports torch.bfloat16 only, got {q.dtype}, {k.dtype}, {v.dtype}")
+    if not (q.is_contiguous() and k.is_contiguous() and v.is_contiguous()):
+        raise ValueError("prepare_flash_tlx_fwd requires contiguous BSHD tensors; call .contiguous() or use flash_tlx_attn()")
+    B, N, H_q, D = q.shape
+    B_k, N_k, H_kv, D_k = k.shape
+    if B <= 0 or N <= 0 or H_q <= 0 or H_kv <= 0:
+        raise ValueError(f"Batch, seqlen, and head counts must be positive, got q={q.shape}, k={k.shape}")
+    if B != B_k or N != N_k or k.shape != v.shape:
+        raise ValueError(f"Incompatible shapes: q={q.shape}, k={k.shape}, v={v.shape}")
+    if D != 128 or D_k != 128:
+        raise ValueError(f"flash_tlx_fwd currently specializes to head_dim=128, got q.shape[-1]={D}, k.shape[-1]={D_k}")
+    if H_q % H_kv != 0:
+        raise ValueError(f"H_q ({H_q}) must be divisible by H_kv ({H_kv})")
+    return B, N, H_q, H_kv, D
+
+
 def prepare_flash_tlx_fwd(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -1964,10 +2000,7 @@ def prepare_flash_tlx_fwd(
     Supports MHA & GQA/MQA (`H_q % H_kv == 0`), arbitrary sequence lengths `N`, and
     zero-sync per-KV-head device-side sparse IEEE FP32 recovery when `check_gauge=True`.
     """
-    B, N, H_q, D = q.shape
-    B_k, N_k, H_kv, D_k = k.shape
-    assert B == B_k and N == N_k and D == D_k == 128 and H_q % H_kv == 0
-    assert k.shape == v.shape
+    B, N, H_q, H_kv, D = _validate_fwd_inputs(q, k, v)
     gqa_ratio = H_q // H_kv
     needs_pad = (N % 512) != 0
     N_pad = triton.cdiv(N, 512) * 512 if needs_pad else N
@@ -2162,16 +2195,18 @@ def flash_tlx_fwd(
     strict_gauge: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Forward attention with optional zero-sync, CUDA-Graph-safe per-KV-head sparse recovery."""
-    launch, o, inv_l, _ = prepare_flash_tlx_fwd(
-        q,
-        k,
-        v,
-        causal=causal,
-        sm_scale=sm_scale,
-        mode=mode,
-        check_gauge=safe_fallback,
-        lpt_group_h_override=lpt_group_h_override,
-        strict_gauge=strict_gauge,
-    )
-    launch()
+    _validate_fwd_inputs(q, k, v)
+    with torch.cuda.device(q.device):
+        launch, o, inv_l, _ = prepare_flash_tlx_fwd(
+            q,
+            k,
+            v,
+            causal=causal,
+            sm_scale=sm_scale,
+            mode=mode,
+            check_gauge=safe_fallback,
+            lpt_group_h_override=lpt_group_h_override,
+            strict_gauge=strict_gauge,
+        )
+        launch()
     return o, inv_l

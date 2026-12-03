@@ -60,6 +60,7 @@ image = (
     )
     .add_local_dir(str(LOCAL_ROOT / "bench"), remote_path="/root/project/bench")
     .add_local_dir(str(LOCAL_ROOT / "kernels"), remote_path="/root/project/kernels")
+    .add_local_dir(str(LOCAL_ROOT / "tests"), remote_path="/root/project/tests")
 )
 
 
@@ -598,6 +599,7 @@ def remote_bench(
         make_fa4_provider,
         make_our_tlx_prepared_provider,
         make_our_tlx_provider,
+        make_our_tlx_safe_prepared_provider,
         make_sdpa_provider,
         make_tlx2610_prepared_provider,
         make_tlx2610_provider,
@@ -611,6 +613,7 @@ def remote_bench(
         "tlx_2610_prep": make_tlx2610_prepared_provider,
         "our_tlx": lambda: make_our_tlx_provider("our_tlx", mode="auto", bwd_sched="auto"),
         "our_tlx_prep": lambda: make_our_tlx_prepared_provider("our_tlx_prep", mode="auto", bwd_sched="auto"),
+        "our_tlx_safe_prep": lambda: make_our_tlx_safe_prepared_provider("our_tlx_safe_prep", mode="auto", bwd_sched="auto"),
         "our_bwd_strided": lambda: make_our_tlx_provider("our_bwd_strided", mode="auto", bwd_sched="strided"),
         "our_bwd_nonpersist": lambda: make_our_tlx_provider("our_bwd_nonpersist", mode="auto", bwd_sched="nonpersist"),
         "our_2cta_kv4": lambda: make_our_tlx_provider("our_2cta_kv4", mode="2cta_kv4"),
@@ -757,11 +760,245 @@ def remote_gqa_fix(warmup: int = 15, rep: int = 45) -> dict:
 
 @app.function(image=image, gpu="B200", timeout=2400)
 def remote_train_fineweb(num_steps: int = 1500, batch_size: int = 8, seqlen: int = 2048) -> dict:
-    """Train 307M 6-layer Llama/Qwen Causal LM on real FineWeb-Edu 10B (24.58M tokens) with val perplexity."""
+    """Train 369M/407M 6-layer Llama/Qwen Causal LM on real FineWeb-10B (24.58M tokens) with val perplexity."""
     sys.path.insert(0, "/root/project")
     from bench.train_fineweb import run_train_fineweb
 
     return run_train_fineweb(num_steps=num_steps, batch_size=batch_size, seqlen=seqlen)
+
+
+@app.function(image=image, gpu="B200", timeout=2400)
+def remote_audit_verify(warmup: int = 20, rep: int = 60, perms: int = 3) -> dict:
+    """Single-job B200 forensic verification:
+      1. Two-sided PTX clamp + 34-point Theorem 4 soundness (`error_analysis`)
+      2. Interleaved safe_fallback overhead + 38-check CUDA-Graph/GQA/arb-N (`verify_production`)
+      3. Apples-to-apples guarded 24-case 3-perm bench (`fa4_prep`, `tlx_2610_prep`, `our_tlx_safe_prep`, `our_tlx_prep`)
+      4. Interleaved 3-round sustained power & roofline (`power_and_roofline` + corrected `gpu_specs`)
+    """
+    sys.path.insert(0, "/root/project")
+    import subprocess
+    import torch
+    from bench.error_analysis import run_error_analysis
+    from bench.harness import (
+        format_report,
+        make_fa4_prepared_provider,
+        make_our_tlx_prepared_provider,
+        make_our_tlx_safe_prepared_provider,
+        make_tlx2610_prepared_provider,
+        run_24case_benchmark,
+    )
+    from bench.hw_attribution import run_interleaved_power_and_roofline
+    from bench.verify_production import run_production_verification
+
+    print("=== [1/4] TWO-SIDED CLAMP ERROR ANALYSIS ([-1000, +1000] & 34-POINT SOUNDNESS) ===")
+    err_res = run_error_analysis()
+
+    print("\n=== [2/4] PRODUCTION VERIFY (38 CHECKS + INTERLEAVED SAFE OVERHEAD) ===")
+    prod_res = run_production_verification()
+
+    print("\n=== [3/4] APPLES-TO-APPLES 24-CASE BENCH (INCLUDING our_tlx_safe_prep) ===")
+    provs = {
+        "fa4_prep": make_fa4_prepared_provider(),
+        "tlx_2610_prep": make_tlx2610_prepared_provider(),
+        "our_tlx_safe_prep": make_our_tlx_safe_prepared_provider(),
+        "our_tlx_prep": make_our_tlx_prepared_provider(),
+    }
+    safe24_res = run_24case_benchmark(
+        providers=provs, warmup=warmup, rep=rep, permutations_count=perms
+    )
+    safe24_res["formatted"] = format_report(safe24_res, list(provs.keys()))
+    print(safe24_res["formatted"])
+
+    print("\n=== [4/4] INTERLEAVED 3-ROUND POWER & SUSTAINED ROOFLINE ===")
+    props = torch.cuda.get_device_properties(0)
+    smi_specs = subprocess.check_output(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,driver_version,power.limit,power.max_limit,clocks.max.sm,clocks.max.mem",
+            "--format=csv,noheader,nounits",
+        ],
+        text=True,
+    ).strip()
+    sp = [x.strip() for x in smi_specs.splitlines()[0].split(",")]
+    max_sm_mhz = float(sp[4])
+    gpu_specs = {
+        "name": sp[0],
+        "driver": sp[1],
+        "sm_count": props.multi_processor_count,
+        "l2_cache_mb": round(props.L2_cache_size / (1024 ** 2), 2),
+        "power_limit_w": float(sp[2]),
+        "power_max_w": float(sp[3]),
+        "max_sm_clock_mhz": max_sm_mhz,
+        "max_mem_clock_mhz": float(sp[5]),
+        "peak_bf16_boost_tflops": round(props.multi_processor_count * 8192 * (max_sm_mhz * 1e6) / 1e12, 1),
+    }
+    power_res = run_interleaved_power_and_roofline(props, rounds=3, duration_s=1.5)
+
+    return {
+        "error_analysis": err_res,
+        "verify_production": prod_res,
+        "safe_24case": safe24_res,
+        "gpu_specs": gpu_specs,
+        "power_and_roofline": power_res,
+    }
+
+
+@app.function(image=image, gpu="B200", timeout=1200)
+def remote_test_and_sass(warmup: int = 15, rep: int = 45) -> dict:
+    """Run live B200 GPU test suite (incl. torch.compile(fullgraph=True)), refresh SASS/PTX, and refresh causal_fwd waterfall."""
+    sys.path.insert(0, "/root/project")
+    import importlib
+    import inspect
+    import statistics
+    import subprocess
+    import torch
+    from bench.harness import (
+        make_cudnn_provider,
+        make_fa4_prepared_provider,
+        make_tlx2610_prepared_provider,
+        time_fn_cuda_events,
+    )
+    from bench.hw_attribution import capture_our_sass_stats
+    from bench.reference import make_inputs
+    from bench.targets_2610 import HEADS, HEADDIM, attention_flops
+    from kernels.flash_tlx_fwd import prepare_flash_tlx_fwd
+
+    print("=== [1/3] RUNNING LIVE B200 TEST SUITE (tests/) ===")
+    has_pytest = subprocess.run(["python3", "-c", "import pytest"], capture_output=True).returncode == 0
+    if has_pytest:
+        proc = subprocess.run(
+            ["python3", "-m", "pytest", "-v", "/root/project/tests"],
+            cwd="/root/project",
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"pytest failed with exit code {proc.returncode}")
+        test_summary = {"runner": "pytest", "passed": True}
+    else:
+        # Zero-dependency fallback runner executing all test_* cases directly
+        import contextlib
+        import re
+        import types
+
+        fake_pytest = types.ModuleType("pytest")
+
+        class _Skip(Exception):
+            pass
+
+        def _skip(reason=""):
+            raise _Skip(reason)
+
+        @contextlib.contextmanager
+        def _raises(exc_type, match=None):
+            try:
+                yield
+            except exc_type as exc:
+                if match and not re.search(match, str(exc)):
+                    raise AssertionError(f"Expected match {match!r} in {str(exc)!r}")
+            else:
+                raise AssertionError(f"Did not raise {exc_type}")
+
+        class _Mark:
+            def skipif(self, cond, reason=""):
+                def dec(fn):
+                    return fn
+
+                return dec
+
+            def parametrize(self, names, argvalues):
+                keys = [s.strip() for s in names.split(",")]
+
+                def dec(fn):
+                    fn._param_cases = (keys, argvalues)
+                    return fn
+
+                return dec
+
+        fake_pytest.skip = _skip
+        fake_pytest.raises = _raises
+        fake_pytest.mark = _Mark()
+        sys.modules["pytest"] = fake_pytest
+
+        passed, skipped, failed = 0, 0, []
+        for mod_name in ("tests.test_api_and_math", "tests.test_b200_kernels"):
+            mod = importlib.import_module(mod_name)
+            for fn_name, fn in inspect.getmembers(mod, inspect.isfunction):
+                if not fn_name.startswith("test_"):
+                    continue
+                cases = getattr(fn, "_param_cases", None)
+                invocations = cases[1] if cases else [()]
+                for args in invocations:
+                    if not isinstance(args, tuple):
+                        args = (args,)
+                    try:
+                        fn(*args)
+                        print(f"  PASS {mod_name}::{fn_name}{args if args else ''}")
+                        passed += 1
+                    except _Skip as sk:
+                        print(f"  SKIP {mod_name}::{fn_name}: {sk}")
+                        skipped += 1
+                    except Exception as exc:
+                        print(f"  FAIL {mod_name}::{fn_name}{args if args else ''}: {type(exc).__name__}: {exc}")
+                        failed.append(f"{mod_name}::{fn_name}{args}: {type(exc).__name__}: {exc}")
+        if failed:
+            raise RuntimeError(f"{len(failed)} test(s) failed:\n" + "\n".join(failed))
+        print(f"All {passed} tests PASSED ({skipped} skipped)!")
+        test_summary = {"runner": "builtin", "passed": True, "num_passed": passed, "num_skipped": skipped}
+
+    print("\n=== [2/3] CAPTURING LIVE B200 SASS/PTX (fma.rn.sat.f32 = 0 FMNMX) ===")
+    sass_stats = capture_our_sass_stats()
+    for k, v in sass_stats.items():
+        sm = v.get("sass_mix", {})
+        pm = v.get("ptx_mix", {})
+        print(
+            f"  {k:32s} | regs={v.get('n_regs')} spills={v.get('n_spills')} smem={v.get('shared_bytes')} "
+            f"| sass={sm.get('total_sass_insns')} EX2={sm.get('MUFU_EX2')} FMNMX={sm.get('FMNMX')} "
+            f"FFMA_SAT={sm.get('FFMA_SAT')} ptx_sat={pm.get('fma_sat_f32')} spills_ldst={sm.get('LDL_STL_SPILLS')}"
+        )
+
+    print("\n=== [3/3] INTERLEAVED 3-ROUND CAUSAL FORWARD WATERFALL (N=1K,4K,16K,32K) ===")
+    l2_buf = torch.empty(64 * 1024 * 1024, dtype=torch.int32, device="cuda")
+    fa4 = make_fa4_prepared_provider()
+    tlx2610 = make_tlx2610_prepared_provider()
+    cudnn = make_cudnn_provider()
+    waterfall = {}
+    for N, B in [(1024, 32), (4096, 8), (16384, 2), (32768, 1)]:
+        q, k, v, _ = make_inputs(B, N, HEADS, HEADDIM, seed=0, device="cuda")
+        variants = [
+            ("cudnn", cudnn["prepare_fwd"](q, k, v, True)),
+            ("fa4", fa4["prepare_fwd"](q, k, v, True)),
+            ("tlx_2610", tlx2610["prepare_fwd"](q, k, v, True)),
+            ("step1_2cta_fixed", prepare_flash_tlx_fwd(q, k, v, causal=True, mode="2cta_kv4")[0]),
+            ("step2_1cta_zigzag", prepare_flash_tlx_fwd(q, k, v, causal=True, mode="1cta")[0]),
+            ("step3_1cta_clc_global", prepare_flash_tlx_fwd(q, k, v, causal=True, mode="1cta_clc", lpt_group_h_override=0)[0]),
+            ("step4_1cta_clc_l2grp", prepare_flash_tlx_fwd(q, k, v, causal=True, mode="1cta_clc", lpt_group_h_override=None)[0]),
+            ("step5_auto_final", prepare_flash_tlx_fwd(q, k, v, causal=True, mode="auto")[0]),
+            ("step6_auto_safe_cg", prepare_flash_tlx_fwd(q, k, v, causal=True, mode="auto", check_gauge=True)[0]),
+        ]
+        per_round: dict[str, list[float]] = {name: [] for name, _ in variants}
+        for r in range(3):
+            order = variants[r:] + variants[:r]
+            for name, fn in order:
+                ms = time_fn_cuda_events(fn, warmup=warmup, rep=rep, l2_flush_buf=l2_buf)
+                per_round[name].append(ms)
+        flops = attention_flops(B, N, HEADS, HEADDIM, True, "fwd")
+        row = {}
+        parts = [f"N={N:5d}:"]
+        for name, _ in variants:
+            med_ms = statistics.median(per_round[name])
+            tf = (flops / (med_ms * 1e-3)) / 1e12
+            row[name] = {"ms": med_ms, "tflops": tf, "rounds_ms": per_round[name]}
+            parts.append(f"{name}={tf:.1f}")
+        waterfall[f"N{N}"] = row
+        print("  " + " | ".join(parts))
+        del q, k, v
+        torch.cuda.empty_cache()
+
+    return {
+        "tests": test_summary,
+        "sass_ptx_attribution": sass_stats,
+        "waterfall_causal_fwd": waterfall,
+    }
 
 
 @app.local_entrypoint()
@@ -826,6 +1063,35 @@ def main(
         res = remote_train_fineweb.remote(num_steps=1500, batch_size=8, seqlen=2048)
         if out_json:
             Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "audit_verify":
+        res = remote_audit_verify.remote(warmup=warmup, rep=rep, perms=min(perms, 3))
+        (LOCAL_ROOT / "results_error_analysis.json").write_text(json.dumps(res["error_analysis"], indent=2))
+        (LOCAL_ROOT / "results_production_verify.json").write_text(json.dumps(res["verify_production"], indent=2))
+        (LOCAL_ROOT / "results_safe_24case.json").write_text(json.dumps(res["safe_24case"], indent=2))
+        hw_path = LOCAL_ROOT / "results_hw_attribution.json"
+        if hw_path.exists():
+            hw_prev = json.loads(hw_path.read_text())
+            hw_prev["gpu_specs"] = res["gpu_specs"]
+            hw_prev["power_and_roofline"] = res["power_and_roofline"]
+            hw_path.write_text(json.dumps(hw_prev, indent=2))
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+        print("Saved results_error_analysis.json, results_production_verify.json, results_safe_24case.json, and updated results_hw_attribution.json")
+    elif mode == "test":
+        res = remote_test_and_sass.remote(warmup=warmup, rep=rep)
+        hw_path = LOCAL_ROOT / "results_hw_attribution.json"
+        if hw_path.exists():
+            hw_prev = json.loads(hw_path.read_text())
+            hw_prev.setdefault("sass_ptx_attribution", {}).update(res["sass_ptx_attribution"])
+            hw_path.write_text(json.dumps(hw_prev, indent=2))
+        ab_path = LOCAL_ROOT / "results_ablations_and_gqa.json"
+        if ab_path.exists():
+            ab_prev = json.loads(ab_path.read_text())
+            ab_prev["waterfall_causal_fwd"] = res["waterfall_causal_fwd"]
+            ab_path.write_text(json.dumps(ab_prev, indent=2))
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+        print("All live B200 tests passed; updated SASS in results_hw_attribution.json and waterfall in results_ablations_and_gqa.json")
     elif mode == "diag_23":
         remote_diagnose_step2_3.remote()
     elif mode == "dump_refs":

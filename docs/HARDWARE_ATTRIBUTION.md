@@ -1,9 +1,9 @@
 # Hardware-Counter Attribution, SASS/PTX Instruction Mix, Roofline & Power Efficiency on NVIDIA Blackwell B200
 
-This document provides silicon-level attribution explaining **why** our Blackwell (`sm_100a`) Triton TLX kernels outperform FlashAttention-4 (`4.0.0b41`), NVIDIA cuDNN 9.x Blackwell FlashAttention (`fort_native_sdpa_sm100`), and upstream `arXiv:2610.02229` (`tlx_2610`). All numbers were measured directly on live NVIDIA B200 hardware (`148` SMs, `126.5 MB` L2 cache, `1000 W` TDP, CUDA `13.0.1`, driver `620.70.06`) via:
+This document provides silicon-level attribution explaining **why** our Blackwell (`sm_100a`) Triton TLX kernels outperform FlashAttention-4 (`4.0.0b41`), NVIDIA cuDNN 9.x Blackwell FlashAttention (`fort_native_sdpa_sm100`), and upstream `arXiv:2610.02229` (`tlx_2610`). All numbers were measured directly on live NVIDIA B200 hardware (`148` SMs, `126.5 MB` L2 cache, `178.36 GiB` HBM3e, `1000 W` TDP, `torch 2.15.0+cu132`, CUDA `13.2`, driver `620.70.06`) via:
 
-1. **Real Nsight Compute (`ncu --clock-control none --profile-from-start off`) PMU hardware counters** ([bench/ncu_capture.py](file:///Users/saurabhghatnekar/.gemini/antigravity/scratch/flash-attn-b200/bench/ncu_capture.py), [results_ncu_counters.json](file:///Users/saurabhghatnekar/.gemini/antigravity/scratch/flash-attn-b200/results_ncu_counters.json)).
-2. **Deterministic SASS & PTX instruction-mix disassemblies** via `cuobjdump --dump-sass` ([bench/hw_attribution.py](file:///Users/saurabhghatnekar/.gemini/antigravity/scratch/flash-attn-b200/bench/hw_attribution.py), [results_hw_attribution.json](file:///Users/saurabhghatnekar/.gemini/antigravity/scratch/flash-attn-b200/results_hw_attribution.json)).
+1. **Real Nsight Compute (`ncu --clock-control none --profile-from-start off`) PMU hardware counters** ([`bench/ncu_capture.py`](../bench/ncu_capture.py), [`results_ncu_counters.json`](../results_ncu_counters.json)).
+2. **Deterministic SASS & PTX instruction-mix disassemblies** via `cuobjdump --dump-sass` ([`bench/hw_attribution.py`](../bench/hw_attribution.py), [`results_hw_attribution.json`](../results_hw_attribution.json)).
 3. **Controlled L2 cache working-set sweep** across the `126.5 MB` B200 L2 boundary.
 4. **Live 20 Hz `nvidia-smi` power, SM clock, and sustained roofline telemetry** (`TFLOP/s` and `TFLOP/s/W`).
 
@@ -84,43 +84,44 @@ Below `LPT_GROUP_H = 32`, throughput tapers gently (`960.8 -> 889.7 TFLOP/s`) be
 
 Static instruction counts extracted directly from compiled Blackwell (`sm_100a`) cubins and PTX:
 
-| Kernel (`N=4096`) | Warps | Regs/Thr | Spills (`LDL/STL`) | SMEM (B) | Total SASS | `MUFU.EX2` (SFU) | `HFMA2`/`HADD2` (BF16x2) | `tcgen05.mma` (PTX) | `CLC` Ops (PTX) | `FMNMX` (Clamp) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`our_2cta_dense_fwd`** | 12 | `168` | **`0` (`0`)** | `230,008` | `2,595` | **`0`** | `260` (`128 RELU`) | `64` (`UTCHMMA.2CTA`) | `0` | `0` |
-| **`our_1cta_clc_causal_fwd`** | 12 | `168` | `4` (`13`) | `230,040` | `6,338` | `384`* | `504` (`256 RELU`) | `80` | `11` | `0` |
-| **`our_1cta_clc_causal_fwd_safe`** | 12 | `168` | **`4` (`13`)** | `230,040` | `7,225` | `384`* | `504` (`256 RELU`) | `80` | `11` | `512` |
-| **`our_2cta_dense_bwd`** | 16 | `128` | **`0` (`0`)** | `231,680` | `2,846` | **`0`** | `64` (`32 RELU + 32 MUL`) | `96` (`UTCHMMA.2CTA`) | `0` | `0` |
-| **`our_2cta_causal_bwd`** | 16 | `128` | `38` (`171`) | `231,680` | `4,359` | `64`* | `128` (`64 RELU + 64 MUL`) | `96` (`UTCHMMA.2CTA`) | `0` | `0` |
+| Kernel (`N=4096`) | Warps | Regs/Thr | Spills (`LDL/STL`) | SMEM (B) | Total SASS | `MUFU.EX2` (SFU) | `HFMA2`/`HADD2` (BF16x2) | `tcgen05.mma` (PTX) | `CLC` Ops (PTX) | `FMNMX` | `FFMA.SAT` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`our_2cta_dense_fwd`** | 12 | `168` | **`0` (`0`)** | `230,008` | `2,595` | **`0`** | `259` | `64` (`UTCHMMA.2CTA`) | `0` | **`0`** | `0` |
+| **`our_1cta_clc_causal_fwd`** | 12 | `168` | `4` (`13`) | `230,040` | `6,338` | `384`* | `504` | `80` | `11` | **`0`** | `0` |
+| **`our_1cta_clc_causal_fwd_safe`** | 12 | `168` | **`4` (`13`)** | `230,040` | `7,225` | `384`* | `514` | `80` | `11` | **`0`** | **`512`** |
+| **`our_2cta_dense_bwd`** | 16 | `128` | **`0` (`0`)** | `231,680` | `2,846` | **`0`** | `64` | `96` (`UTCHMMA.2CTA`) | `0` | **`0`** | `0` |
+| **`our_2cta_causal_bwd`** | 16 | `128` | `38` (`171`) | `231,680` | `4,359` | `64`* | `128` | `96` (`UTCHMMA.2CTA`) | `0` | **`0`** | `0` |
+| **`our_2cta_causal_bwd_safe`** | 16 | `128` | **`38` (`174`)** | `231,680` | `4,487` | `64`* | `128` | `96` (`UTCHMMA.2CTA`) | `0` | **`0`** | **`128`** |
 
-*\*Note on static `MUFU.EX2` counts in causal kernels:* Every single `MUFU.EX2` instruction in `our_1cta_clc_causal_fwd` (`384`) and `our_2cta_causal_bwd` (`64`) resides strictly inside the cold `start_m == 0` / `kv_pair == 0` branch (`rows 0..255`), which executes for only $1 / (N / 256) = 6.25\%$ of tiles at $N=4096$ and $0.78\%$ of tiles at $N=32768$. The hot interior loop executes **0 `MUFU.EX2` instructions**! Also notice that enabling `CHECK_GAUGE=True` (`our_1cta_clc_causal_fwd_safe`) causes **zero additional register spills** (`168` regs, `4` spills, `13` `LDL/STL` unchanged!).
+*\*Note on static `MUFU.EX2` counts in causal kernels:* Every single `MUFU.EX2` instruction in `our_1cta_clc_causal_fwd` (`384`) and `our_2cta_causal_bwd` (`64`) resides strictly inside the cold `start_m == 0` / `kv_pair == 0` branch (`rows 0..255`), which executes for only $1 / (N / 256) = 6.25\%$ of tiles at $N=4096$ and $0.78\%$ of tiles at $N=32768$. The hot interior loop executes **0 `MUFU.EX2` instructions**! Also notice that enabling two-sided hardware-saturated clamping (`CHECK_GAUGE=True` / `CLAMP_EXP=True`) emits **0 `FMNMX` instructions** (folding both bounds into `512` / `128` `FFMA.SAT` instructions) and adds **zero register spills** (`168` regs / `4` spills on fwd, `128` regs / `38` spills on bwd unchanged!).
 
 ---
 
-## 4. Sustained BF16 Roofline & Live Power Efficiency (`TFLOP/s per Watt`)
+## 4. Sustained BF16 Roofline & 3-Round Interleaved Power Efficiency (`TFLOP/s per Watt`)
 
 NVIDIA B200 (`sm_100a`, `148` SMs) delivers `4,096` BF16 FMA/cycle/SM = `8,192` dense BF16 FLOP/cycle/SM:
 - Theoretical boost peak (`1,965 MHz`): $148 \times 8192 \times 1.965 \times 10^9 = 2{,}382.4\text{ TFLOP/s}$.
-- Real sustained peak at observed power-limited SM clock $f_{\text{SM}}$ (`1,324–1,564 MHz` under `1000 W` TDP): $P_{\text{sust}}(f_{\text{SM}}) = 148 \times 8192 \times f_{\text{SM}}$.
+- Real sustained peak at observed power-limited SM clock $f_{\text{SM}}$ (`1,394–1,566 MHz` under `1000 W` TDP): $P_{\text{sust}}(f_{\text{SM}}) = 148 \times 8192 \times f_{\text{SM}}$.
 
-Continuous `1.8 s` sustained runs with `20 Hz` live `nvidia-smi` telemetry (`power.draw`, `clocks.current.sm`, `temperature.gpu`):
+**3-round rotated interleaved** sustained runs (`1.5 s` per provider per round, `20 Hz` live `nvidia-smi` telemetry, reporting the median round to eliminate round-1 power-state ramp transients — [`results_hw_attribution.json`](../results_hw_attribution.json), `"interleaved": true`):
 
 | Workload | Provider | Sustained `TFLOP/s` | Obs. SM Clock | Peak @ Obs. Clock | **% Sustained BF16 Peak** | Mean Power (`W`) | **Energy Efficiency (`TF/W`)** | vs. Competitor `TF/W` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| **`N16384_dense_fwd`** | **`our_tlx`** | **`1,455.0`** | `1,373 MHz` | `1,664.5 TF` | **`87.4%`** | `794.3 W` | **`1.832`** | **+12.3% vs FA4, +9.1% vs cuDNN** |
-| | `tlx_2610` | `1,450.9` | `1,366 MHz` | `1,655.7 TF` | `87.6%` | `793.8 W` | `1.828` | — |
-| | `fa4` | `1,297.5` | `1,452 MHz` | `1,760.1 TF` | `73.7%` | `795.1 W` | `1.632` | — |
-| | `cudnn` | `1,282.0` | `1,437 MHz` | `1,742.7 TF` | `73.6%` | `763.6 W` | `1.679` | — |
-| **`N4096_causal_fwd`** | **`our_tlx`** | **`1,149.2`** | `1,324 MHz` | `1,605.3 TF` | **`71.6%`** | `778.9 W` | **`1.475`** | **+9.5% vs FA4, +12.4% vs cuDNN, +41.9% vs `2610`** |
-| | `fa4` | `1,062.4` | `1,393 MHz` | `1,688.9 TF` | `62.9%` | `788.4 W` | `1.348` | — |
-| | `cudnn` | `1,026.6` | `1,357 MHz` | `1,645.8 TF` | `62.4%` | `782.4 W` | `1.312` | — |
-| | `tlx_2610` | `1,007.3` | `1,564 MHz` | `1,896.4 TF` | `53.1%` | `968.8 W` | `1.040` | — |
-| **`N4096_causal_bwd`** | **`our_tlx`** | **`956.1`** | `1,516 MHz` | `1,837.4 TF` | **`52.0%`** | `787.2 W` | **`1.215`** | **+7.3% vs FA4, +5.3% vs cuDNN, +30.9% vs `2610`** |
-| | `tlx_2610` | `909.6` | `1,507 MHz` | `1,827.3 TF` | `49.8%` | `980.5 W` | `0.928` | — |
-| | `cudnn` | `900.9` | `1,414 MHz` | `1,714.8 TF` | `52.5%` | `780.9 W` | `1.154` | — |
-| | `fa4` | `875.3` | `1,531 MHz` | `1,856.6 TF` | `47.1%` | `773.1 W` | `1.132` | — |
-| **`N16384_causal_bwd`** | **`our_tlx`** | **`1,190.7`** | `1,411 MHz` | `1,710.1 TF` | **`69.6%`** | `788.1 W` | **`1.511`** | **+34.8% vs FA4, +14.1% vs cuDNN, +6.2% vs `2610`** |
-| | `tlx_2610` | `1,108.6` | `1,498 MHz` | `1,816.6 TF` | `61.0%` | `778.8 W` | `1.423` | — |
-| | `fa4` | `1,090.5` | `1,430 MHz` | `1,734.1 TF` | `62.9%` | `972.6 W` | `1.121` | — |
-| | `cudnn` | `1,067.4` | `1,385 MHz` | `1,679.2 TF` | `63.6%` | `806.0 W` | `1.324` | — |
+| **`N16384_dense_fwd`** | **`our_tlx`** | **`1,501.7`** | `1,416 MHz` | `1,716.4 TF` | **`87.5%`** | `980.9 W` | **`1.531`** | **+12.0% vs FA4, +12.3% vs cuDNN** |
+| | `tlx_2610` | `1,505.7` | `1,394 MHz` | `1,689.7 TF` | `89.1%` | `969.7 W` | `1.553` | — |
+| | `fa4` | `1,332.0` | `1,466 MHz` | `1,777.5 TF` | `74.9%` | `974.6 W` | `1.367` | — |
+| | `cudnn` | `1,319.9` | `1,471 MHz` | `1,783.6 TF` | `74.0%` | `968.1 W` | `1.363` | — |
+| **`N4096_causal_fwd`** | **`our_tlx`** | **`1,190.3`** | `1,404 MHz` | `1,702.0 TF` | **`69.9%`** | `969.8 W` | **`1.227`** | **+9.0% vs FA4, +13.3% vs cuDNN, +18.5% vs `2610`** |
+| | `fa4` | `1,089.3` | `1,436 MHz` | `1,741.6 TF` | `62.5%` | `967.2 W` | `1.126` | — |
+| | `cudnn` | `1,055.3` | `1,419 MHz` | `1,720.6 TF` | `61.3%` | `973.7 W` | `1.084` | — |
+| | `tlx_2610` | `1,013.4` | `1,566 MHz` | `1,898.4 TF` | `53.4%` | `978.4 W` | `1.036` | — |
+| **`N4096_causal_bwd`** | **`our_tlx`** | **`972.0`** | `1,537 MHz` | `1,863.3 TF` | **`52.2%`** | `984.4 W` | **`0.987`** | **+8.1% vs FA4, +5.4% vs cuDNN, +5.3% vs `2610`** |
+| | `tlx_2610` | `924.1` | `1,532 MHz` | `1,857.8 TF` | `49.7%` | `985.9 W` | `0.937` | — |
+| | `cudnn` | `913.4` | `1,478 MHz` | `1,792.2 TF` | `51.0%` | `975.1 W` | `0.937` | — |
+| | `fa4` | `883.1` | `1,555 MHz` | `1,885.8 TF` | `46.8%` | `967.2 W` | `0.913` | — |
+| **`N16384_causal_bwd`** | **`our_tlx`** | **`1,224.7`** | `1,434 MHz` | `1,738.2 TF` | **`70.5%`** | `983.4 W` | **`1.245`** | **+9.3% vs FA4, +13.9% vs cuDNN, +8.3% vs `2610`** |
+| | `tlx_2610` | `1,131.9` | `1,504 MHz` | `1,822.9 TF` | `62.1%` | `984.3 W` | `1.150` | — |
+| | `fa4` | `1,106.3` | `1,473 MHz` | `1,786.2 TF` | `61.9%` | `971.2 W` | `1.139` | — |
+| | `cudnn` | `1,079.5` | `1,443 MHz` | `1,749.3 TF` | `61.7%` | `987.5 W` | `1.093` | — |
 
-**Key Power-Efficiency Finding:** Across all four workloads, `our_tlx` achieves the **highest sustained throughput AND the highest `TFLOP/s per Watt`** of all four implementations — reaching **`87.4%` of sustained dense BF16 peak** in forward (`1.832 TF/W`) and delivering **`+34.8%` higher energy efficiency than FA4** at `N=16384 causal_bwd` (`788.1 W` vs `972.6 W`, saving `184.5 W` per GPU while running `+9.2%` faster!).
+**Methodology Note:** Rotating provider order across 3 interleaved rounds eliminates the round-1 B200 power-state ramp transient (notice round-1 dips to `~736–765 W` before steady-state `967–988 W` in rounds 2–3). At matched steady-state TDP (`967–988 W` across all four providers), `our_tlx`'s higher sustained throughput translates directly into **`+8.1%` to `+12.0%` higher `TFLOP/W` than FA4** (**`+5.4%` to `+13.9%` vs cuDNN 9.x**), consistent with the interleaved full-step training telemetry (`+2.01%` to `+7.38%` `tok/s/W` in [`results_longctx_train.json`](../results_longctx_train.json)).

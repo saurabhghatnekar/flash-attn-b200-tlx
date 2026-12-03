@@ -1,8 +1,0 @@
-arXiv API & Paper License Notification
-Timestamp: 2026-12-02T00:37:00+05:30
-
-Notice provided to user:
-Please check the arXiv API Terms of Use at https://info.arxiv.org/help/api/index.html and always verify the license of any papers retrieved from arXiv for any usage restrictions.
-
-Papers retrieved:
-- https://arxiv.org/abs/2610.02229

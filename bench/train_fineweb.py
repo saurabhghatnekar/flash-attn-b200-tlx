@@ -1,9 +1,10 @@
-"""Real-Corpus Pretraining Validation on FineWeb-Edu 10B (GPT-2 tokens) on NVIDIA B200.
+"""Real-Corpus Pretraining Validation on FineWeb-10B (GPT-2 tokens) on NVIDIA B200.
 
-Trains a 307M-parameter 6-layer Llama-3/Qwen-3 style Causal LM (`vocab=50304`, tied
-embeddings, `d_model=2048`, `H_q=16`, `d_head=128`, `d_ff=5504`, RMSNorm, RoPE theta=500k,
-SwiGLU) for 1,500 optimizer steps (`B=8, N=2048` -> 16,384 tok/step -> 24.58M real tokens)
-on real pre-tokenized FineWeb-Edu 10B shards (`kjj0/finewebedu10B-gpt2`), comparing:
+Trains a 6-layer Llama-3/Qwen-3 style Causal LM (`vocab=50304`, tied embeddings,
+`d_model=2048`, `H_q=16`, `d_head=128`, `d_ff=5504`, RMSNorm, RoPE theta=500k, SwiGLU;
+369M params for GQA 4:1, 407M params for MHA) for 1,500 optimizer steps (`B=8, N=2048` ->
+16,384 tok/step -> 24.58M real tokens) on pre-tokenized FineWeb shards (`kjj0/finewebedu10B-gpt2`
+with automatic fallback to `kjj0/fineweb10B-gpt2`), comparing:
   - `our_tlx` (`flash_tlx_attn(..., causal=True, safe_fallback=True, strict_gauge=False)`)
   - `fa4` (`flash_attn.cute.interface.flash_attn_func`)
 

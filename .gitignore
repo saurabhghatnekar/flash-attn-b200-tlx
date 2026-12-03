@@ -1,7 +1,8 @@
-# Python caches
+# Python & test caches
 __pycache__/
 *.py[cod]
 *.egg-info/
+.pytest_cache/
 
 # Upstream third-party reference dumps & downloaded arXiv PDFs (do not redistribute)
 tlx_refs/
@@ -18,9 +19,5 @@ full_24case_v1.json
 full_24case_v2.json
 .DS_Store
 
-# LaTeX build intermediates (keep paper/main.pdf and paper/figures/)
-paper/*.aux
-paper/*.bbl
-paper/*.blg
-paper/*.log
-paper/*.out
+# Paper draft (kept locally for upcoming arXiv submission)
+paper/

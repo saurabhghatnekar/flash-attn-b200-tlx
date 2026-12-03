@@ -8,7 +8,7 @@ Architecture for <1% fast-path overhead and Tensor-Core-accelerated recovery eve
    - When any KV-head group trips the gauge (`ANY_FAIL != 0`), all `<= 148` CTAs stride persistently
      over work tiles, skipping in-gauge heads and recomputing ONLY failed KV-head groups using
      BF16-exact Tensor Cores for `Q @ K^T` and `dO @ V^T` (bit-exact to FP32 for BF16 operands!)
-     and TF32 Tensor Cores (`input_precision="tf32"`) for `P @ V`, `dS @ K`, `P^T @ dO`, `dS^T @ Q`.
+     and 23-bit `tf32x3` Tensor Cores (`input_precision="tf32x3"`) for `P @ V`, `dS @ K`, `P^T @ dO`, `dS^T @ Q`.
 2. **Mantissa-preserving `(m_i, inv_l_rec)` parameterization:**
    - Stores exact FP32 row max `m_i` in `M_BUF` (avoiding `m_i + log(l_i)` mantissa loss at `s ~ 10^4`).
    - Backward Pass 1 computes `u = exp(s - m_i) <= 1.0`, `inv_l_rec = 1.0 / sum(u)`, and
@@ -68,11 +68,13 @@ def _fwd_sparse_recovery_bshd(
             offs_m = start_m + tl.arange(0, BLOCK_M)
             mask_m = offs_m < N_CTX
 
-            q_base = off_b * (N_STRIDE * q_row_stride) + off_hq * HEAD_DIM
-            kv_base = off_b * (N_STRIDE * kv_row_stride) + off_hkv * HEAD_DIM
+            off_b64 = off_b.to(tl.int64)
+            hz_q64 = hz_q.to(tl.int64)
+            q_base = off_b64 * N_STRIDE * q_row_stride + off_hq * HEAD_DIM
+            kv_base = off_b64 * N_STRIDE * kv_row_stride + off_hkv * HEAD_DIM
 
             q_bf16 = tl.load(
-                Q + q_base + offs_m[:, None] * q_row_stride + offs_d[None, :],
+                Q + q_base + offs_m.to(tl.int64)[:, None] * q_row_stride + offs_d[None, :],
                 mask=mask_m[:, None],
                 other=0.0,
             )
@@ -86,12 +88,12 @@ def _fwd_sparse_recovery_bshd(
                 offs_n = start_n + tl.arange(0, BLOCK_N)
                 mask_n = offs_n < N_CTX
                 k_bf16 = tl.load(
-                    K + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                    K + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                     mask=mask_n[:, None],
                     other=0.0,
                 )
                 v_f32 = tl.load(
-                    V + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                    V + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                     mask=mask_n[:, None],
                     other=0.0,
                 ).to(tl.float32)
@@ -113,11 +115,11 @@ def _fwd_sparse_recovery_bshd(
 
             o = acc / l_i[:, None]
             tl.store(
-                O + q_base + offs_m[:, None] * q_row_stride + offs_d[None, :],
+                O + q_base + offs_m.to(tl.int64)[:, None] * q_row_stride + offs_d[None, :],
                 o.to(tl.bfloat16),
                 mask=mask_m[:, None],
             )
-            tl.store(M_BUF + hz_q * N_STRIDE + offs_m, m_i, mask=mask_m)
+            tl.store(M_BUF + hz_q64 * N_STRIDE + offs_m, m_i, mask=mask_m)
 
 
 @triton.jit
@@ -170,20 +172,22 @@ def _bwd_sparse_recovery_dq_delta_bshd(
             offs_m = start_m + tl.arange(0, BLOCK_M)
             mask_m = offs_m < N_CTX
 
-            q_base = off_b * (N_STRIDE * q_row_stride) + off_hq * HEAD_DIM
-            kv_base = off_b * (N_STRIDE * kv_row_stride) + off_hkv * HEAD_DIM
+            off_b64 = off_b.to(tl.int64)
+            hz_q64 = hz_q.to(tl.int64)
+            q_base = off_b64 * N_STRIDE * q_row_stride + off_hq * HEAD_DIM
+            kv_base = off_b64 * N_STRIDE * kv_row_stride + off_hkv * HEAD_DIM
 
             q_bf16 = tl.load(
-                Q + q_base + offs_m[:, None] * q_row_stride + offs_d[None, :],
+                Q + q_base + offs_m.to(tl.int64)[:, None] * q_row_stride + offs_d[None, :],
                 mask=mask_m[:, None],
                 other=0.0,
             )
             do_bf16 = tl.load(
-                DO + q_base + offs_m[:, None] * q_row_stride + offs_d[None, :],
+                DO + q_base + offs_m.to(tl.int64)[:, None] * q_row_stride + offs_d[None, :],
                 mask=mask_m[:, None],
                 other=0.0,
             )
-            m_i = tl.load(M_BUF + hz_q * N_STRIDE + offs_m, mask=mask_m, other=0.0)
+            m_i = tl.load(M_BUF + hz_q64 * N_STRIDE + offs_m, mask=mask_m, other=0.0)
 
             k_limit = tl.minimum(start_m + BLOCK_M, N_CTX) if CAUSAL else N_CTX
 
@@ -194,12 +198,12 @@ def _bwd_sparse_recovery_dq_delta_bshd(
                 offs_n = start_n + tl.arange(0, BLOCK_N)
                 mask_n = offs_n < N_CTX
                 k_bf16 = tl.load(
-                    K + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                    K + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                     mask=mask_n[:, None],
                     other=0.0,
                 )
                 v_bf16 = tl.load(
-                    V + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                    V + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                     mask=mask_n[:, None],
                     other=0.0,
                 )
@@ -214,8 +218,8 @@ def _bwd_sparse_recovery_dq_delta_bshd(
 
             inv_l = 1.0 / l_sum
             d_i = dp_sum * inv_l
-            tl.store(REC_INV_L + hz_q * N_STRIDE + offs_m, inv_l, mask=mask_m)
-            tl.store(DELTA + hz_q * N_STRIDE + offs_m, d_i, mask=mask_m)
+            tl.store(REC_INV_L + hz_q64 * N_STRIDE + offs_m, inv_l, mask=mask_m)
+            tl.store(DELTA + hz_q64 * N_STRIDE + offs_m, d_i, mask=mask_m)
 
             # Pass 2: exact Tensor-Core dQ using P_ij = exp(s_ij - m_i) * inv_l
             dq = tl.zeros([BLOCK_M, HEAD_DIM], dtype=tl.float32)
@@ -223,12 +227,12 @@ def _bwd_sparse_recovery_dq_delta_bshd(
                 offs_n = start_n + tl.arange(0, BLOCK_N)
                 mask_n = offs_n < N_CTX
                 k_bf16 = tl.load(
-                    K + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                    K + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                     mask=mask_n[:, None],
                     other=0.0,
                 )
                 v_bf16 = tl.load(
-                    V + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                    V + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                     mask=mask_n[:, None],
                     other=0.0,
                 )
@@ -242,7 +246,7 @@ def _bwd_sparse_recovery_dq_delta_bshd(
                 dq += tl.dot(ds, k_bf16.to(tl.float32), input_precision="tf32x3")
 
             tl.store(
-                DQ + q_base + offs_m[:, None] * q_row_stride + offs_d[None, :],
+                DQ + q_base + offs_m.to(tl.int64)[:, None] * q_row_stride + offs_d[None, :],
                 dq.to(tl.bfloat16),
                 mask=mask_m[:, None],
             )
@@ -296,14 +300,15 @@ def _bwd_sparse_recovery_dkv_bshd(
             offs_n = start_n + tl.arange(0, BLOCK_N)
             mask_n = offs_n < N_CTX
 
-            kv_base = off_b * (N_STRIDE * kv_row_stride) + off_hkv * HEAD_DIM
+            off_b64 = off_b.to(tl.int64)
+            kv_base = off_b64 * N_STRIDE * kv_row_stride + off_hkv * HEAD_DIM
             k_bf16 = tl.load(
-                K + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                K + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                 mask=mask_n[:, None],
                 other=0.0,
             )
             v_bf16 = tl.load(
-                V + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                V + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                 mask=mask_n[:, None],
                 other=0.0,
             )
@@ -315,24 +320,25 @@ def _bwd_sparse_recovery_dkv_bshd(
             for g in range(0, gqa_ratio):
                 off_hq = off_hkv * gqa_ratio + g
                 hz_q = off_b * N_HEAD_Q + off_hq
-                q_base = off_b * (N_STRIDE * q_row_stride) + off_hq * HEAD_DIM
+                hz_q64 = hz_q.to(tl.int64)
+                q_base = off_b64 * N_STRIDE * q_row_stride + off_hq * HEAD_DIM
 
                 for start_m in range(m_start, N_CTX, BLOCK_M):
                     offs_m = start_m + tl.arange(0, BLOCK_M)
                     mask_m = offs_m < N_CTX
                     q_bf16 = tl.load(
-                        Q + q_base + offs_m[:, None] * q_row_stride + offs_d[None, :],
+                        Q + q_base + offs_m.to(tl.int64)[:, None] * q_row_stride + offs_d[None, :],
                         mask=mask_m[:, None],
                         other=0.0,
                     )
                     do_bf16 = tl.load(
-                        DO + q_base + offs_m[:, None] * q_row_stride + offs_d[None, :],
+                        DO + q_base + offs_m.to(tl.int64)[:, None] * q_row_stride + offs_d[None, :],
                         mask=mask_m[:, None],
                         other=0.0,
                     )
-                    m_i = tl.load(M_BUF + hz_q * N_STRIDE + offs_m, mask=mask_m, other=0.0)
-                    inv_l = tl.load(REC_INV_L + hz_q * N_STRIDE + offs_m, mask=mask_m, other=0.0)
-                    d_i = tl.load(DELTA + hz_q * N_STRIDE + offs_m, mask=mask_m, other=0.0)
+                    m_i = tl.load(M_BUF + hz_q64 * N_STRIDE + offs_m, mask=mask_m, other=0.0)
+                    inv_l = tl.load(REC_INV_L + hz_q64 * N_STRIDE + offs_m, mask=mask_m, other=0.0)
+                    d_i = tl.load(DELTA + hz_q64 * N_STRIDE + offs_m, mask=mask_m, other=0.0)
 
                     sT = tl.dot(k_bf16, tl.trans(q_bf16)) * sm_scale
                     valid = mask_n[:, None] & mask_m[None, :]
@@ -345,12 +351,12 @@ def _bwd_sparse_recovery_dkv_bshd(
                     dk += tl.dot(dsT, q_bf16.to(tl.float32), input_precision="tf32x3")
 
             tl.store(
-                DK + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                DK + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                 dk.to(tl.bfloat16),
                 mask=mask_n[:, None],
             )
             tl.store(
-                DV + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
+                DV + kv_base + offs_n.to(tl.int64)[:, None] * kv_row_stride + offs_d[None, :],
                 dv.to(tl.bfloat16),
                 mask=mask_n[:, None],
             )

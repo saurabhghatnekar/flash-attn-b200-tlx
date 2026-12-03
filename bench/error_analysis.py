@@ -53,15 +53,18 @@ def _eval_s2_exp2_kernel(X, OUT_RAW, OUT_CLAMP, N, BLOCK: tl.constexpr = 256):
     _EXP2_MAGIC: tl.constexpr = 12582912.0
     _EXP2_BF16_SCALE: tl.constexpr = 128.0
     _EXP2_BF16_BIAS: tl.constexpr = 126.0
+    _EXP2_CLAMP_SPAN: tl.constexpr = 31488.0
     _A2: tl.constexpr = _EXP2_BF16_SCALE  # input X is already s_2 = qk * sm_scale / ln(2)
     _B2M: tl.constexpr = _EXP2_MAGIC + _EXP2_BF16_SCALE * (_EXP2_BF16_BIAS - _BF16_FIXED_GAUGE)
+    _A2_SAT: tl.constexpr = _EXP2_BF16_SCALE / _EXP2_CLAMP_SPAN
+    _B2M_SAT: tl.constexpr = 15609.0 / _EXP2_CLAMP_SPAN  # matches fp32(_B2M) - _EXP2_MAGIC
 
     pid = tl.program_id(0)
     offs = pid * BLOCK + tl.arange(0, BLOCK)
     mask = offs < N
     x = tl.load(X + offs, mask=mask, other=0.0)
     y_raw = _s2_exp2_bf16(x, _A2, _B2M)
-    y_clp = _s2_exp2_bf16_clamped(x, _A2, _B2M)
+    y_clp = _s2_exp2_bf16_clamped(x, _A2_SAT, _B2M_SAT)
     tl.store(OUT_RAW + offs, y_raw, mask=mask)
     tl.store(OUT_CLAMP + offs, y_clp, mask=mask)
 
@@ -76,20 +79,23 @@ def run_error_analysis() -> dict:
     }
 
     # =========================================================================
-    # Theorem 1: Hardware PTX _s2_exp2_bf16 & _s2_exp2_bf16_clamped Profile
+    # Theorem 1: Hardware PTX _s2_exp2_bf16 & Two-Sided Clamped Error Profile
     # =========================================================================
-    print("=== THEOREM 1: HARDWARE _s2_exp2_bf16 & CLAMPED ERROR PROFILE ===")
+    print("=== THEOREM 1: HARDWARE _s2_exp2_bf16 & TWO-SIDED CLAMPED ERROR PROFILE ===")
     GAUGE = 4.055517269
-    xs = torch.linspace(-30.0, 150.0, 18001, device="cuda", dtype=torch.float32)
+    xs_grid = torch.linspace(-1000.0, 1000.0, 40001, device="cuda", dtype=torch.float32)
+    xs_special = torch.tensor([float("-inf"), float("inf"), float("nan")], device="cuda", dtype=torch.float32)
+    xs = torch.cat([xs_grid, xs_special])
     y_raw = torch.empty(xs.numel(), device="cuda", dtype=torch.bfloat16)
     y_clp = torch.empty(xs.numel(), device="cuda", dtype=torch.bfloat16)
     _eval_s2_exp2_kernel[(triton.cdiv(xs.numel(), 256),)](xs, y_raw, y_clp, xs.numel())
     torch.cuda.synchronize()
 
-    xd = xs.double()
+    xd = xs_grid.double()
     exact = torch.exp2(xd - GAUGE)
-    yr = y_raw.double()
-    yc = y_clp.double()
+    yr = y_raw[:-3].double()
+    yc = y_clp[:-3].double()
+    yc_special = [float(v) for v in y_clp[-3:].double().tolist()]
 
     # Valid operating window: s_2 in [-120, +120] (checked on [-30, +119])
     in_win = (xd >= -30.0) & (xd <= 119.0)
@@ -100,7 +106,7 @@ def run_error_analysis() -> dict:
     gauss_win = (xd >= -15.0) & (xd <= 15.0)
     rel_gauss = ((yc[gauss_win] - exact[gauss_win]).abs() / exact[gauss_win])
 
-    # Overflow / wrap region s_2 > 125
+    # Positive overflow / wrap region s_2 >= 125
     over_win = xd >= 125.0
     raw_min_over = float(yr[over_win].min().item())
     raw_neg_count = int((yr[over_win] <= 0).sum().item())
@@ -109,12 +115,22 @@ def run_error_analysis() -> dict:
     clp_max_over = float(yc[over_win].max().item())
     clp_finite_all = bool(torch.isfinite(yc[over_win]).all().item())
 
-    # Find exact first wrap point of unclamped _s2_exp2_bf16
+    # Negative underflow / borrow-wrap region s_2 <= -122
+    under_win = xd <= -122.0
+    raw_under_spurious_pos = int(((yr[under_win] > 1e-6) & torch.isfinite(yr[under_win])).sum().item())
+    raw_under_nonfinite = int((~torch.isfinite(yr[under_win])).sum().item())
+    clp_under_max = float(yc[under_win].max().item())
+    clp_under_min = float(yc[under_win].min().item())
+    clp_under_all_finite = bool(torch.isfinite(yc[under_win]).all().item())
+
+    # Find exact first positive wrap point of unclamped _s2_exp2_bf16
     wrap_idx = torch.nonzero((xd > 100.0) & ((yr <= 0) | (~torch.isfinite(yr))), as_tuple=False)
     first_wrap_s2 = float(xd[wrap_idx[0]].item()) if wrap_idx.numel() > 0 else None
 
     report["theorem1_s2_exp2_profile"] = {
         "gauge_constant": GAUGE,
+        "sweep_range": [-1000.0, 1000.0],
+        "sweep_points": int(xs_grid.numel()),
         "window_m30_p119_max_rel_err_raw": float(rel_err_raw.max().item()),
         "window_m30_p119_rms_rel_err_raw": float(torch.sqrt((rel_err_raw ** 2).mean()).item()),
         "window_m30_p119_max_rel_err_clamped": float(rel_err_clp.max().item()),
@@ -128,6 +144,14 @@ def run_error_analysis() -> dict:
         "clamped_overflow_min_val": clp_min_over,
         "clamped_overflow_max_val": clp_max_over,
         "clamped_overflow_all_finite": clp_finite_all,
+        "raw_underflow_spurious_pos_gt_1e6": raw_under_spurious_pos,
+        "raw_underflow_nonfinite_count": raw_under_nonfinite,
+        "clamped_underflow_min_val": clp_under_min,
+        "clamped_underflow_max_val": clp_under_max,
+        "clamped_underflow_all_finite": clp_under_all_finite,
+        "clamped_special_neg_inf": yc_special[0],
+        "clamped_special_pos_inf": yc_special[1],
+        "clamped_special_nan": yc_special[2],
     }
     print("  Theorem 1:", report["theorem1_s2_exp2_profile"])
 
@@ -311,6 +335,8 @@ def run_error_analysis() -> dict:
         ("shift_p40", 1.0, +40.0),
         ("shift_p100", 1.0, +100.0),
         ("shift_p200_wrap", 1.0, +200.0),
+        ("shift_m500_wrap", 1.0, -500.0),
+        ("neg_outlier_m500", 1.0, 0.0),
     ]
     map_rows = []
     missed_failures = 0
@@ -320,6 +346,12 @@ def run_error_analysis() -> dict:
             c = math.sqrt(abs(mu_logit) / math.sqrt(128.0))
             q_in = (q0 * sigma_qk + c).to(torch.bfloat16)
             k_in = (k0 * sigma_qk + (c if mu_logit >= 0 else -c)).to(torch.bfloat16)
+            if label == "neg_outlier_m500":
+                # Single negative outlier token (s_2 ~ -494) that wrapped to +7968 without lower clamp!
+                q_in = q_in.clone()
+                k_in = k_in.clone()
+                q_in[:, 300, :, :] = 5.5
+                k_in[:, 20, :, :] = -5.5
             v_in = v0
             do_in = do0
 

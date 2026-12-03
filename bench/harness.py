@@ -234,19 +234,25 @@ def make_our_tlx_prepared_provider(
     name: str = "our_tlx_prep",
     mode: str = "auto",
     bwd_sched: str = "auto",
+    safe_fallback: bool = False,
+    strict_gauge: bool = False,
 ):
     """Prepared-launch our_tlx provider (pre-allocated outputs & TMA descriptors, Section 6.1)."""
     from kernels.flash_tlx_bwd import prepare_flash_tlx_bwd
     from kernels.flash_tlx_fwd import flash_tlx_fwd, prepare_flash_tlx_fwd
 
     def prepare_fwd(q, k, v, causal: bool):
-        launch, _, _, _ = prepare_flash_tlx_fwd(q, k, v, causal=causal, mode=mode)
+        launch, _, _, _ = prepare_flash_tlx_fwd(
+            q, k, v, causal=causal, mode=mode, check_gauge=safe_fallback, strict_gauge=strict_gauge
+        )
         return launch
 
     def prepare_bwd(q, k, v, do, causal: bool):
-        o, inv_l = flash_tlx_fwd(q, k, v, causal=causal, mode=mode)
+        o, inv_l = flash_tlx_fwd(
+            q, k, v, causal=causal, mode=mode, safe_fallback=safe_fallback, strict_gauge=strict_gauge
+        )
         launch, _, _, _ = prepare_flash_tlx_bwd(
-            q, k, v, o, do, inv_l, causal=causal, sched_override=bwd_sched
+            q, k, v, o, do, inv_l, causal=causal, sched_override=bwd_sched, safe_fallback=safe_fallback
         )
         return launch
 
@@ -255,6 +261,22 @@ def make_our_tlx_prepared_provider(
         "prepare_fwd": prepare_fwd,
         "prepare_bwd": prepare_bwd,
     }
+
+
+def make_our_tlx_safe_prepared_provider(
+    name: str = "our_tlx_safe_prep",
+    mode: str = "auto",
+    bwd_sched: str = "auto",
+    strict_gauge: bool = False,
+):
+    """Prepared-launch guarded our_tlx provider (`safe_fallback=True`, zero-sync CUDA-Graph safe)."""
+    return make_our_tlx_prepared_provider(
+        name=name,
+        mode=mode,
+        bwd_sched=bwd_sched,
+        safe_fallback=True,
+        strict_gauge=strict_gauge,
+    )
 
 
 def make_tlx2610_prepared_provider():

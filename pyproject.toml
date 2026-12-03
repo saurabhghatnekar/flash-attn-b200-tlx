@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flash-attn-b200-tlx"
+version = "0.2.0"
+description = "Blackwell B200 (sm_100a) BF16 FlashAttention forward and backward kernels in Triton TLX with L2-grouped Hardware CLC, GQA/MQA, and zero-sync CUDA-Graph recovery"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+authors = [{name = "Saurabh Ghatnekar"}]
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.6.0",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+figures = ["matplotlib>=3.8"]
+modal = ["modal>=0.70"]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Repository = "https://github.com/saurabhghatnekar/flash-attn-b200-tlx"
+
+[tool.setuptools.packages.find]
+include = ["kernels*", "bench*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

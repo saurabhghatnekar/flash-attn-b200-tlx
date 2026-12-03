@@ -75,6 +75,8 @@ def _analyze_sass(sass_text: str) -> dict:
         "UTMAREDG_TMA_REDUCE": _sum_prefix(("UTMAREDG",)),
         "HFMA2_HADD2_HMUL2_BF16": _sum_prefix(("HFMA2", "HADD2", "HMUL2", "HSET2", "HMN2", "HMX2")),
         "FFMA_FADD_FMUL_FP32": _sum_prefix(("FFMA", "FADD", "FMUL", "FMNMX")),
+        "FMNMX": _sum_prefix(("FMNMX",)),
+        "FFMA_SAT": sum(cnt for op, cnt in opcodes.items() if "FFMA" in op and ".SAT" in op),
         "LDL_STL_SPILLS": _sum_prefix(("LDL", "STL")),
         "UTCMMA_LD_ST_TMEM": _sum_prefix(("UTLD", "UTST", "TTLD", "TTST", "TCGEN05")),
         "BAR_SYNC_MBAR": _sum_prefix(("BAR", "MBAR", "ARRIVE", "ELECT", "SYNCS")),
@@ -90,6 +92,7 @@ def _analyze_ptx(ptx_text: str) -> dict:
         "add_bf16x2": r"\badd\.rn\.bf16x2\b",
         "mul_bf16x2": r"\bmul\.rn\.bf16x2\b",
         "fma_f32x2": r"\bfma\.rn\.f32x2\b",
+        "fma_sat_f32": r"\bfma\.rn\.sat\.f32\b",
         "tcgen05_mma": r"\btcgen05\.mma\b",
         "tcgen05_ld": r"\btcgen05\.ld\b",
         "tcgen05_st": r"\btcgen05\.st\b",
@@ -288,6 +291,75 @@ def _run_ncu_comparison() -> dict:
         except Exception as e:
             results[name] = {"error": str(e)}
     return results
+
+
+def capture_our_sass_stats() -> dict:
+    """Compile our 6 Blackwell TLX kernels at N=4096 and capture exact SASS/PTX instruction mixes."""
+    _ensure_allocator()
+    out: dict = {}
+    scale = 1.0 / math.sqrt(128)
+    q, k, v, do = make_inputs(8, 4096, 16, 128, seed=0, device="cuda")
+    o = torch.empty_like(q)
+    inv_l = torch.empty((8, 16, 4096), device="cuda", dtype=torch.float32)
+    fm = torch.zeros((8 * 16 + 1,), device="cuda", dtype=torch.int32)
+
+    for cname, chk in (("our_1cta_clc_causal_fwd", False), ("our_1cta_clc_causal_fwd_safe", True)):
+        c_k = _fwd_1cta_causal_persistent_kernel[(2048,)](
+            scale, inv_l,
+            _make_bshd_desc(q, [128, 128]), _make_bshd_desc(k, [128, 128]),
+            _make_bshd_desc(v, [128, 128]), _make_bshd_desc(o, [128, 64]),
+            fm if chk else inv_l, Z=8, H=16, N_CTX=4096, HEAD_DIM=128, NUM_BUFFERS_KV=4, LAYOUT_BSHD=True,
+            DENSE_REGS=176, USE_DUAL_SUM=True, O_HALF_SMEM=True, CHECK_GAUGE=chk,
+            OVERLAP_SO_SQ=False, NO_PREFIX_EX2=False, AUX_REGS=24, USE_CLC_LPT=True,
+            LPT_GROUP_H=16, EXACT_H_ONLY=False, GQA_RATIO=1, HAS_TAIL_MASK=False, ACTUAL_N=4096,
+            STRICT_GAUGE=False, num_stages=1, num_warps=4,
+        )
+        out[cname] = _dump_compiled_kernel_stats(cname, c_k)
+
+    c_2cta_dense = _fwd_2cta_persistent_kernel[(148,)](
+        scale, inv_l,
+        _make_bshd_desc(q, [128, 128]), _make_bshd_desc(k, [64, 128]),
+        _make_bshd_desc(v, [128, 64]), _make_bshd_desc(o, [128, 128]),
+        inv_l, Z=8, H=16, N_CTX=4096, HEAD_DIM=128, NUM_BUFFERS_KV=3, CAUSAL=False,
+        LAYOUT_BSHD=True, DENSE_REGS=176, USE_DUAL_SUM=True, O_HALF_SMEM=False,
+        CHECK_GAUGE=False, NO_PREFIX_EX2=False, AUX_REGS=24, SWAP_Q1_V0=True,
+        GQA_RATIO=1, HAS_TAIL_MASK=False, ACTUAL_N=4096, STRICT_GAUGE=False,
+        num_stages=1, num_warps=4, ctas_per_cga=(2, 1, 1),
+    )
+    out["our_2cta_dense_fwd"] = _dump_compiled_kernel_stats("our_2cta_dense_fwd", c_2cta_dense)
+
+    do_s = torch.empty_like(do)
+    dq = torch.empty_like(q)
+    dk = torch.empty_like(k)
+    dv = torch.empty_like(v)
+    delta = torch.empty((8, 16, 4096), device="cuda", dtype=torch.float32)
+    qt, kt, vt, dst, dqt, dkt, dvt = [t.transpose(1, 2) for t in (q, k, v, do_s, dq, dk, dv)]
+    sh = [8, 16, 4096, 128]
+    for c_flag, clp, bname, smode in (
+        (False, False, "our_2cta_dense_bwd", 1),
+        (True, False, "our_2cta_causal_bwd", 2),
+        (True, True, "our_2cta_causal_bwd_safe", 2),
+    ):
+        cb = _bwd_2cta_unified_kernel[(148,)](
+            TensorDescriptor(qt, sh, qt.stride(), [1, 1, 128, 64]),
+            TensorDescriptor(kt, sh, kt.stride(), [1, 1, 128, 128]),
+            TensorDescriptor(vt, sh, vt.stride(), [1, 1, 128, 128]),
+            scale,
+            TensorDescriptor(dst, sh, dst.stride(), [1, 1, 128, 64]),
+            TensorDescriptor(dqt, [8, 16, 2, 4096, 64], [dqt.stride(0), dqt.stride(1), 64, dqt.stride(2), 1], [1, 1, 2, 64, 32]),
+            TensorDescriptor(dkt, sh, dkt.stride(), [1, 1, 128, 64]),
+            TensorDescriptor(dvt, sh, dvt.stride(), [1, 1, 128, 64]),
+            delta,
+            TensorDescriptor(kt, sh, kt.stride(), [1, 1, 256, 64]),
+            TensorDescriptor(qt, sh, qt.stride(), [1, 1, 64, 128]),
+            TensorDescriptor(dst, sh, dst.stride(), [1, 1, 64, 128]),
+            H=16, Z=8, N_CTX=4096, CAUSAL=c_flag, SCHED_MODE=smode, EPILOGUE_SUBTILE=4, DQ_STAGE_COUNT=2,
+            GQA_RATIO=1, HAS_TAIL_MASK=False, ACTUAL_N=4096, CLAMP_EXP=clp,
+            num_warps=8, num_stages=1, ctas_per_cga=(2, 1, 1),
+        )
+        out[bname] = _dump_compiled_kernel_stats(bname, cb)
+    torch.cuda.synchronize()
+    return out
 
 
 def run_hw_attribution() -> dict:
@@ -491,13 +563,31 @@ def run_hw_attribution() -> dict:
         print("  Running full ncu PMU counter attribution...")
         report["ncu_counters"] = _run_ncu_comparison()
 
-    # 5. Live Power Efficiency (TFLOP/s/W) & Sustained Roofline %
-    print("\n=== 5. SUSTAINED ROOFLINE & LIVE POWER EFFICIENCY (TFLOP/s/W) ===")
+    # 5. Live Power Efficiency (TFLOP/s/W) & Sustained Roofline % (Interleaved 3 Rounds)
+    print("\n=== 5. SUSTAINED ROOFLINE & LIVE POWER EFFICIENCY (INTERLEAVED 3 ROUNDS) ===")
+    report["power_and_roofline"] = run_interleaved_power_and_roofline(props)
+
+    return report
+
+
+def run_interleaved_power_and_roofline(props=None, rounds: int = 3, duration_s: float = 1.5) -> dict:
+    """Measure sustained roofline & live 20 Hz power interleaved across providers to eliminate thermal drift."""
+    import statistics
+
+    if props is None:
+        props = torch.cuda.get_device_properties(0)
     fa4 = make_fa4_prepared_provider()
     tlx2610 = make_tlx2610_prepared_provider()
     cudnn = make_cudnn_provider()
     our_p = make_our_tlx_prepared_provider()
+    prov_map = {"our_tlx": our_p, "fa4": fa4, "tlx_2610": tlx2610, "cudnn": cudnn}
+    orders = [
+        ["our_tlx", "fa4", "tlx_2610", "cudnn"],
+        ["cudnn", "tlx_2610", "fa4", "our_tlx"],
+        ["fa4", "our_tlx", "cudnn", "tlx_2610"],
+    ]
 
+    out: dict = {}
     for N_p, B_p, causal, direction in [
         (4096, 8, True, "fwd"),
         (4096, 8, True, "bwd"),
@@ -508,29 +598,66 @@ def run_hw_attribution() -> dict:
         fl = attention_flops(B_p, N_p, HEADS, HEADDIM, causal, direction)
         mask_name = "causal" if causal else "dense"
         case_key = f"N{N_p}_{mask_name}_{direction}"
-        row = {}
-        for pname, prov in [("our_tlx", our_p), ("fa4", fa4), ("tlx_2610", tlx2610), ("cudnn", cudnn)]:
+
+        fns = {}
+        for pname, prov in prov_map.items():
             try:
-                fn = (
+                fns[pname] = (
                     prov["prepare_fwd"](q, k, v, causal)
                     if direction == "fwd"
                     else prov["prepare_bwd"](q, k, v, do, causal)
                 )
-                stat = _sample_power_and_perf(fn, fl, duration_s=1.8)
-                # Sustained dense BF16 peak at actual observed SM clock (8192 FLOP/cycle/SM on B200 sm_100a)
-                peak_at_clk = props.multi_processor_count * 8192 * (stat["mean_sm_clock_mhz"] * 1e6) / 1e12
-                stat["peak_bf16_at_obs_clk_tflops"] = round(peak_at_clk, 1)
-                stat["pct_peak_at_obs_clk"] = round(100.0 * stat["sustained_tflops"] / max(peak_at_clk, 1.0), 1)
-                row[pname] = stat
-                print(
-                    f"  {case_key:18s} | {pname:8s}: {stat['sustained_tflops']:6.1f} TFLOP/s "
-                    f"({stat['pct_peak_at_obs_clk']:4.1f}% of {peak_at_clk:.0f} TF @ {stat['mean_sm_clock_mhz']:.0f} MHz) | "
-                    f"{stat['mean_power_w']:5.1f} W -> {stat['tflops_per_watt']:.3f} TF/W"
-                )
             except Exception as e:
-                row[pname] = {"error": f"{type(e).__name__}: {e}"}
-        report["power_and_roofline"][case_key] = row
+                fns[pname] = e
+
+        per_p: dict[str, list[dict]] = {pname: [] for pname in prov_map}
+        for r_i in range(rounds):
+            for pname in orders[r_i % len(orders)]:
+                fn = fns[pname]
+                if isinstance(fn, Exception):
+                    continue
+                try:
+                    per_p[pname].append(_sample_power_and_perf(fn, fl, duration_s=duration_s))
+                except Exception as e:
+                    fns[pname] = e
+
+        row = {}
+        for pname in ("our_tlx", "fa4", "tlx_2610", "cudnn"):
+            runs = per_p[pname]
+            if not runs:
+                err = fns[pname]
+                row[pname] = {"error": f"{type(err).__name__}: {err}"}
+                continue
+            med_ms = statistics.median(r["ms_per_iter"] for r in runs)
+            med_tf = (fl / (med_ms * 1e-3)) / 1e12
+            med_w = statistics.median(r["mean_power_w"] for r in runs)
+            med_clk = statistics.median(r["mean_sm_clock_mhz"] for r in runs)
+            med_temp = statistics.median(r["mean_temp_c"] for r in runs)
+            peak_at_clk = props.multi_processor_count * 8192 * (med_clk * 1e6) / 1e12
+            stat = {
+                "rounds": len(runs),
+                "iters": sum(r["iters"] for r in runs),
+                "ms_per_iter": med_ms,
+                "sustained_tflops": med_tf,
+                "mean_power_w": med_w,
+                "round_power_w": [round(r["mean_power_w"], 1) for r in runs],
+                "max_power_w": max(r["max_power_w"] for r in runs),
+                "tflops_per_watt": (med_tf / med_w) if med_w > 0 else 0.0,
+                "mean_sm_clock_mhz": med_clk,
+                "mean_temp_c": med_temp,
+                "num_power_samples": sum(r["num_power_samples"] for r in runs),
+                "peak_bf16_at_obs_clk_tflops": round(peak_at_clk, 1),
+                "pct_peak_at_obs_clk": round(100.0 * med_tf / max(peak_at_clk, 1.0), 1),
+                "interleaved": True,
+            }
+            row[pname] = stat
+            print(
+                f"  {case_key:18s} | {pname:8s}: {stat['sustained_tflops']:6.1f} TFLOP/s "
+                f"({stat['pct_peak_at_obs_clk']:4.1f}% of {peak_at_clk:.0f} TF @ {stat['mean_sm_clock_mhz']:.0f} MHz) | "
+                f"{stat['mean_power_w']:5.1f} W (rounds={stat['round_power_w']}) -> {stat['tflops_per_watt']:.3f} TF/W"
+            )
+        out[case_key] = row
         del q, k, v, do
         torch.cuda.empty_cache()
 
-    return report
+    return out

@@ -8,7 +8,7 @@
     "power_max_w": 1000.0,
     "max_sm_clock_mhz": 1965.0,
     "max_mem_clock_mhz": 3996.0,
-    "peak_bf16_boost_tflops": 4764.8
+    "peak_bf16_boost_tflops": 2382.4
   },
   "sass_ptx_attribution": {
     "our_1cta_clc_causal_fwd": {
@@ -23,6 +23,7 @@
         "add_bf16x2": 248,
         "mul_bf16x2": 0,
         "fma_f32x2": 448,
+        "fma_sat_f32": 0,
         "tcgen05_mma": 80,
         "tcgen05_ld": 32,
         "tcgen05_st": 28,
@@ -35,19 +36,21 @@
         "total_sass_insns": 6338,
         "MUFU_EX2": 384,
         "MUFU_ALL": 387,
-        "UTCQMMA_tcgen05": 0,
+        "UTCQMMA_tcgen05": 80,
         "UTMALDG_TMA_LOAD": 0,
         "UTMASTG_TMA_STORE": 0,
         "UTMAREDG_TMA_REDUCE": 0,
         "HFMA2_HADD2_HMUL2_BF16": 504,
         "FFMA_FADD_FMUL_FP32": 611,
+        "FMNMX": 0,
+        "FFMA_SAT": 0,
         "LDL_STL_SPILLS": 13,
         "UTCMMA_LD_ST_TMEM": 0,
         "BAR_SYNC_MBAR": 187,
         "top20_opcodes": [
           [
             "PRMT",
-            1083
+            1081
           ],
           [
             "FFMA2",
@@ -123,7 +126,7 @@
           ],
           [
             "NOP",
-            88
+            91
           ]
         ]
       }
@@ -140,6 +143,7 @@
         "add_bf16x2": 248,
         "mul_bf16x2": 0,
         "fma_f32x2": 448,
+        "fma_sat_f32": 512,
         "tcgen05_mma": 80,
         "tcgen05_ld": 32,
         "tcgen05_st": 28,
@@ -152,22 +156,24 @@
         "total_sass_insns": 7225,
         "MUFU_EX2": 384,
         "MUFU_ALL": 387,
-        "UTCQMMA_tcgen05": 0,
+        "UTCQMMA_tcgen05": 80,
         "UTMALDG_TMA_LOAD": 0,
         "UTMASTG_TMA_STORE": 0,
         "UTMAREDG_TMA_REDUCE": 0,
-        "HFMA2_HADD2_HMUL2_BF16": 504,
+        "HFMA2_HADD2_HMUL2_BF16": 514,
         "FFMA_FADD_FMUL_FP32": 1375,
+        "FMNMX": 0,
+        "FFMA_SAT": 512,
         "LDL_STL_SPILLS": 13,
         "UTCMMA_LD_ST_TMEM": 0,
         "BAR_SYNC_MBAR": 190,
         "top20_opcodes": [
           [
             "PRMT",
-            1079
+            1076
           ],
           [
-            "FMNMX",
+            "FFMA.SAT",
             512
           ],
           [
@@ -220,7 +226,7 @@
           ],
           [
             "UMOV",
-            158
+            159
           ],
           [
             "FMUL2",
@@ -257,6 +263,7 @@
         "add_bf16x2": 124,
         "mul_bf16x2": 0,
         "fma_f32x2": 128,
+        "fma_sat_f32": 0,
         "tcgen05_mma": 64,
         "tcgen05_ld": 12,
         "tcgen05_st": 8,
@@ -269,12 +276,14 @@
         "total_sass_insns": 2595,
         "MUFU_EX2": 0,
         "MUFU_ALL": 3,
-        "UTCQMMA_tcgen05": 0,
+        "UTCQMMA_tcgen05": 64,
         "UTMALDG_TMA_LOAD": 0,
         "UTMASTG_TMA_STORE": 0,
         "UTMAREDG_TMA_REDUCE": 0,
-        "HFMA2_HADD2_HMUL2_BF16": 260,
+        "HFMA2_HADD2_HMUL2_BF16": 259,
         "FFMA_FADD_FMUL_FP32": 272,
+        "FMNMX": 0,
+        "FFMA_SAT": 0,
         "LDL_STL_SPILLS": 0,
         "UTCMMA_LD_ST_TMEM": 0,
         "BAR_SYNC_MBAR": 154,
@@ -336,11 +345,11 @@
             60
           ],
           [
-            "LOP3.LUT",
+            "NOP",
             55
           ],
           [
-            "NOP",
+            "LOP3.LUT",
             53
           ],
           [
@@ -353,7 +362,7 @@
           ],
           [
             "SHF.L.U32",
-            35
+            37
           ],
           [
             "STS.128",
@@ -374,6 +383,7 @@
         "add_bf16x2": 0,
         "mul_bf16x2": 64,
         "fma_f32x2": 96,
+        "fma_sat_f32": 0,
         "tcgen05_mma": 96,
         "tcgen05_ld": 14,
         "tcgen05_st": 4,
@@ -386,12 +396,14 @@
         "total_sass_insns": 4359,
         "MUFU_EX2": 64,
         "MUFU_ALL": 70,
-        "UTCQMMA_tcgen05": 0,
+        "UTCQMMA_tcgen05": 96,
         "UTMALDG_TMA_LOAD": 0,
         "UTMASTG_TMA_STORE": 2,
         "UTMAREDG_TMA_REDUCE": 2,
         "HFMA2_HADD2_HMUL2_BF16": 128,
         "FFMA_FADD_FMUL_FP32": 293,
+        "FMNMX": 0,
+        "FFMA_SAT": 0,
         "LDL_STL_SPILLS": 171,
         "UTCMMA_LD_ST_TMEM": 0,
         "BAR_SYNC_MBAR": 239,
@@ -458,7 +470,7 @@
           ],
           [
             "NOP",
-            71
+            72
           ],
           [
             "LOP3.LUT",
@@ -491,6 +503,7 @@
         "add_bf16x2": 0,
         "mul_bf16x2": 32,
         "fma_f32x2": 32,
+        "fma_sat_f32": 0,
         "tcgen05_mma": 96,
         "tcgen05_ld": 10,
         "tcgen05_st": 2,
@@ -503,12 +516,14 @@
         "total_sass_insns": 2846,
         "MUFU_EX2": 0,
         "MUFU_ALL": 6,
-        "UTCQMMA_tcgen05": 0,
+        "UTCQMMA_tcgen05": 96,
         "UTMALDG_TMA_LOAD": 0,
         "UTMASTG_TMA_STORE": 0,
         "UTMAREDG_TMA_REDUCE": 0,
         "HFMA2_HADD2_HMUL2_BF16": 64,
         "FFMA_FADD_FMUL_FP32": 130,
+        "FMNMX": 0,
+        "FFMA_SAT": 0,
         "LDL_STL_SPILLS": 0,
         "UTCMMA_LD_ST_TMEM": 0,
         "BAR_SYNC_MBAR": 212,
@@ -559,7 +574,7 @@
           ],
           [
             "NOP",
-            62
+            63
           ],
           [
             "LOP3.LUT",
@@ -592,6 +607,126 @@
           [
             "HFMA2.BF16_V2.RELU",
             32
+          ]
+        ]
+      }
+    },
+    "our_2cta_causal_bwd_safe": {
+      "name": "our_2cta_causal_bwd_safe",
+      "n_regs": 128,
+      "n_spills": 38,
+      "shared_bytes": 231680,
+      "num_warps": 16,
+      "ptx_mix": {
+        "ex2_approx": 64,
+        "fma_bf16x2": 64,
+        "add_bf16x2": 0,
+        "mul_bf16x2": 64,
+        "fma_f32x2": 96,
+        "fma_sat_f32": 128,
+        "tcgen05_mma": 96,
+        "tcgen05_ld": 14,
+        "tcgen05_st": 4,
+        "cp_async_bulk_tensor": 25,
+        "cp_reduce_async_bulk_tensor": 4,
+        "clusterlaunchcontrol": 0,
+        "ld_local_st_local": 0
+      },
+      "sass_mix": {
+        "total_sass_insns": 4487,
+        "MUFU_EX2": 64,
+        "MUFU_ALL": 70,
+        "UTCQMMA_tcgen05": 96,
+        "UTMALDG_TMA_LOAD": 0,
+        "UTMASTG_TMA_STORE": 2,
+        "UTMAREDG_TMA_REDUCE": 2,
+        "HFMA2_HADD2_HMUL2_BF16": 128,
+        "FFMA_FADD_FMUL_FP32": 421,
+        "FMNMX": 0,
+        "FFMA_SAT": 128,
+        "LDL_STL_SPILLS": 174,
+        "UTCMMA_LD_ST_TMEM": 0,
+        "BAR_SYNC_MBAR": 239,
+        "top20_opcodes": [
+          [
+            "UMOV",
+            326
+          ],
+          [
+            "UIADD3",
+            294
+          ],
+          [
+            "PRMT",
+            292
+          ],
+          [
+            "BRA",
+            227
+          ],
+          [
+            "F2FP.BF16.F32.PACK_AB",
+            224
+          ],
+          [
+            "ULOP3.LUT",
+            201
+          ],
+          [
+            "R2UR",
+            192
+          ],
+          [
+            "IMAD.U32",
+            143
+          ],
+          [
+            "FFMA.SAT",
+            128
+          ],
+          [
+            "SYNCS.PHASECHK.TRANS64.TRYWAIT",
+            124
+          ],
+          [
+            "ISETP.GT.AND",
+            122
+          ],
+          [
+            "FFMA2",
+            96
+          ],
+          [
+            "FADD2",
+            96
+          ],
+          [
+            "FMUL2",
+            96
+          ],
+          [
+            "UTCHMMA.2CTA",
+            96
+          ],
+          [
+            "IMAD.MOV.U32",
+            84
+          ],
+          [
+            "NOP",
+            76
+          ],
+          [
+            "LOP3.LUT",
+            64
+          ],
+          [
+            "VIADD.16",
+            64
+          ],
+          [
+            "HFMA2.BF16_V2.RELU",
+            64
           ]
         ]
       }
@@ -675,218 +810,330 @@
   "power_and_roofline": {
     "N4096_causal_fwd": {
       "our_tlx": {
-        "iters": 3770,
-        "ms_per_iter": 0.4783658055474967,
-        "sustained_tflops": 1149.2372730504771,
-        "mean_power_w": 778.925,
-        "max_power_w": 1017.15,
-        "tflops_per_watt": 1.4754145431851298,
-        "mean_sm_clock_mhz": 1324.090909090909,
-        "mean_temp_c": 52.63045454545454,
-        "num_power_samples": 22,
-        "peak_bf16_at_obs_clk_tflops": 3210.7,
-        "pct_peak_at_obs_clk": 35.8
+        "rounds": 3,
+        "iters": 9750,
+        "ms_per_iter": 0.46185509314903844,
+        "sustained_tflops": 1190.3209947077414,
+        "mean_power_w": 969.8000000000001,
+        "round_power_w": [
+          933.6,
+          969.8,
+          977.7
+        ],
+        "max_power_w": 1014.71,
+        "tflops_per_watt": 1.227388115805054,
+        "mean_sm_clock_mhz": 1403.7777777777778,
+        "mean_temp_c": 62.18444444444444,
+        "num_power_samples": 52,
+        "peak_bf16_at_obs_clk_tflops": 1702.0,
+        "pct_peak_at_obs_clk": 69.9,
+        "interleaved": true
       },
       "fa4": {
-        "iters": 3480,
-        "ms_per_iter": 0.5174451455302622,
-        "sustained_tflops": 1062.442692982706,
-        "mean_power_w": 788.4459090909091,
-        "max_power_w": 1014.8,
-        "tflops_per_watt": 1.3475150048120859,
-        "mean_sm_clock_mhz": 1393.0454545454545,
-        "mean_temp_c": 54.315000000000005,
-        "num_power_samples": 22,
-        "peak_bf16_at_obs_clk_tflops": 3377.9,
-        "pct_peak_at_obs_clk": 31.5
+        "rounds": 3,
+        "iters": 8930,
+        "ms_per_iter": 0.5046902854970637,
+        "sustained_tflops": 1089.2934333906423,
+        "mean_power_w": 967.155294117647,
+        "round_power_w": [
+          979.4,
+          967.2,
+          958.3
+        ],
+        "max_power_w": 1005.92,
+        "tflops_per_watt": 1.12628596463862,
+        "mean_sm_clock_mhz": 1436.4444444444443,
+        "mean_temp_c": 62.47764705882352,
+        "num_power_samples": 50,
+        "peak_bf16_at_obs_clk_tflops": 1741.6,
+        "pct_peak_at_obs_clk": 62.5,
+        "interleaved": true
       },
       "tlx_2610": {
-        "iters": 3300,
-        "ms_per_iter": 0.545763272372159,
-        "sustained_tflops": 1007.3155188667927,
-        "mean_power_w": 968.7538095238094,
-        "max_power_w": 994.97,
-        "tflops_per_watt": 1.0398054789192914,
-        "mean_sm_clock_mhz": 1564.142857142857,
-        "mean_temp_c": 56.947142857142865,
-        "num_power_samples": 21,
-        "peak_bf16_at_obs_clk_tflops": 3792.8,
-        "pct_peak_at_obs_clk": 26.6
+        "rounds": 3,
+        "iters": 8330,
+        "ms_per_iter": 0.5424615632756092,
+        "sustained_tflops": 1013.4465759534095,
+        "mean_power_w": 978.388125,
+        "round_power_w": [
+          986.7,
+          978.4,
+          975.6
+        ],
+        "max_power_w": 991.49,
+        "tflops_per_watt": 1.0358328663825611,
+        "mean_sm_clock_mhz": 1565.8125,
+        "mean_temp_c": 62.793749999999996,
+        "num_power_samples": 47,
+        "peak_bf16_at_obs_clk_tflops": 1898.4,
+        "pct_peak_at_obs_clk": 53.4,
+        "interleaved": true
       },
       "cudnn": {
-        "iters": 3370,
-        "ms_per_iter": 0.5355157959708828,
-        "sustained_tflops": 1026.5912192026012,
-        "mean_power_w": 782.3982608695652,
-        "max_power_w": 1003.25,
-        "tflops_per_watt": 1.3121082580904992,
-        "mean_sm_clock_mhz": 1357.4782608695652,
-        "mean_temp_c": 56.02956521739131,
-        "num_power_samples": 23,
-        "peak_bf16_at_obs_clk_tflops": 3291.7,
-        "pct_peak_at_obs_clk": 31.2
+        "rounds": 3,
+        "iters": 8650,
+        "ms_per_iter": 0.5209383646647135,
+        "sustained_tflops": 1055.31834700221,
+        "mean_power_w": 973.740625,
+        "round_power_w": [
+          745.8,
+          979.8,
+          973.7
+        ],
+        "max_power_w": 1004.9,
+        "tflops_per_watt": 1.0837776712892204,
+        "mean_sm_clock_mhz": 1419.1875,
+        "mean_temp_c": 61.921875,
+        "num_power_samples": 49,
+        "peak_bf16_at_obs_clk_tflops": 1720.6,
+        "pct_peak_at_obs_clk": 61.3,
+        "interleaved": true
       }
     },
     "N4096_causal_bwd": {
       "our_tlx": {
-        "iters": 1260,
-        "ms_per_iter": 1.437443130735367,
-        "sustained_tflops": 956.1348935014145,
-        "mean_power_w": 787.1754545454546,
-        "max_power_w": 1006.07,
-        "tflops_per_watt": 1.2146401262645106,
-        "mean_sm_clock_mhz": 1515.5,
-        "mean_temp_c": 56.029545454545456,
-        "num_power_samples": 22,
-        "peak_bf16_at_obs_clk_tflops": 3674.8,
-        "pct_peak_at_obs_clk": 26.0
+        "rounds": 3,
+        "iters": 3200,
+        "ms_per_iter": 1.413912136755257,
+        "sustained_tflops": 972.0473422585111,
+        "mean_power_w": 984.436875,
+        "round_power_w": [
+          765.3,
+          984.4,
+          986.3
+        ],
+        "max_power_w": 1015.78,
+        "tflops_per_watt": 0.987414599090989,
+        "mean_sm_clock_mhz": 1536.8333333333333,
+        "mean_temp_c": 63.63333333333334,
+        "num_power_samples": 51,
+        "peak_bf16_at_obs_clk_tflops": 1863.3,
+        "pct_peak_at_obs_clk": 52.2,
+        "interleaved": true
       },
       "fa4": {
-        "iters": 1150,
-        "ms_per_iter": 1.5701040251358696,
-        "sustained_tflops": 875.3493480160123,
-        "mean_power_w": 773.0827272727273,
-        "max_power_w": 1002.92,
-        "tflops_per_watt": 1.1322841878825312,
-        "mean_sm_clock_mhz": 1531.3181818181818,
-        "mean_temp_c": 55.653636363636366,
-        "num_power_samples": 22,
-        "peak_bf16_at_obs_clk_tflops": 3713.2,
-        "pct_peak_at_obs_clk": 23.6
+        "rounds": 3,
+        "iters": 2910,
+        "ms_per_iter": 1.5563320513853092,
+        "sustained_tflops": 883.0953095752543,
+        "mean_power_w": 967.1800000000001,
+        "round_power_w": [
+          961.2,
+          983.5,
+          967.2
+        ],
+        "max_power_w": 1007.47,
+        "tflops_per_watt": 0.9130620045650801,
+        "mean_sm_clock_mhz": 1555.4117647058824,
+        "mean_temp_c": 62.89117647058824,
+        "num_power_samples": 48,
+        "peak_bf16_at_obs_clk_tflops": 1885.8,
+        "pct_peak_at_obs_clk": 46.8,
+        "interleaved": true
       },
       "tlx_2610": {
-        "iters": 1200,
-        "ms_per_iter": 1.5109190877278647,
-        "sustained_tflops": 909.6380778316998,
-        "mean_power_w": 980.4827272727272,
-        "max_power_w": 990.5,
-        "tflops_per_watt": 0.9277451326061744,
-        "mean_sm_clock_mhz": 1507.1818181818182,
-        "mean_temp_c": 58.415909090909096,
-        "num_power_samples": 22,
-        "peak_bf16_at_obs_clk_tflops": 3654.7,
-        "pct_peak_at_obs_clk": 24.9
+        "rounds": 3,
+        "iters": 3040,
+        "ms_per_iter": 1.4872055809096534,
+        "sustained_tflops": 924.1422654421125,
+        "mean_power_w": 985.898,
+        "round_power_w": [
+          992.3,
+          945.8,
+          985.9
+        ],
+        "max_power_w": 1010.45,
+        "tflops_per_watt": 0.9373609292666305,
+        "mean_sm_clock_mhz": 1532.2777777777778,
+        "mean_temp_c": 63.361666666666665,
+        "num_power_samples": 51,
+        "peak_bf16_at_obs_clk_tflops": 1857.8,
+        "pct_peak_at_obs_clk": 49.7,
+        "interleaved": true
       },
       "cudnn": {
-        "iters": 1190,
-        "ms_per_iter": 1.5256317908022583,
-        "sustained_tflops": 900.8658203151842,
-        "mean_power_w": 780.9321739130435,
-        "max_power_w": 1012.53,
-        "tflops_per_watt": 1.1535775454111272,
-        "mean_sm_clock_mhz": 1414.3478260869565,
-        "mean_temp_c": 56.59347826086957,
-        "num_power_samples": 23,
-        "peak_bf16_at_obs_clk_tflops": 3429.6,
-        "pct_peak_at_obs_clk": 26.3
+        "rounds": 3,
+        "iters": 3010,
+        "ms_per_iter": 1.50462158203125,
+        "sustained_tflops": 913.4453148442575,
+        "mean_power_w": 975.0938888888888,
+        "round_power_w": [
+          736.1,
+          975.1,
+          982.8
+        ],
+        "max_power_w": 1001.19,
+        "tflops_per_watt": 0.936776781449344,
+        "mean_sm_clock_mhz": 1478.1666666666667,
+        "mean_temp_c": 61.94944444444444,
+        "num_power_samples": 52,
+        "peak_bf16_at_obs_clk_tflops": 1792.2,
+        "pct_peak_at_obs_clk": 51.0,
+        "interleaved": true
       }
     },
     "N16384_dense_fwd": {
       "our_tlx": {
-        "iters": 600,
-        "ms_per_iter": 3.0227860514322917,
-        "sustained_tflops": 1454.964538102214,
-        "mean_power_w": 794.2863636363636,
-        "max_power_w": 1015.01,
-        "tflops_per_watt": 1.831788388561986,
-        "mean_sm_clock_mhz": 1372.8636363636363,
-        "mean_temp_c": 58.90772727272727,
-        "num_power_samples": 22,
-        "peak_bf16_at_obs_clk_tflops": 3329.0,
-        "pct_peak_at_obs_clk": 43.7
+        "rounds": 3,
+        "iters": 1560,
+        "ms_per_iter": 2.9287764329176684,
+        "sustained_tflops": 1501.6668604925349,
+        "mean_power_w": 980.8888235294118,
+        "round_power_w": [
+          971.9,
+          986.4,
+          980.9
+        ],
+        "max_power_w": 1014.87,
+        "tflops_per_watt": 1.530924631284177,
+        "mean_sm_clock_mhz": 1415.6470588235295,
+        "mean_temp_c": 65.83705882352942,
+        "num_power_samples": 51,
+        "peak_bf16_at_obs_clk_tflops": 1716.4,
+        "pct_peak_at_obs_clk": 87.5,
+        "interleaved": true
       },
       "fa4": {
-        "iters": 540,
-        "ms_per_iter": 3.3896443684895834,
-        "sustained_tflops": 1297.494967905367,
-        "mean_power_w": 795.1490909090909,
-        "max_power_w": 1008.44,
-        "tflops_per_watt": 1.6317631281222318,
-        "mean_sm_clock_mhz": 1451.6818181818182,
-        "mean_temp_c": 59.16090909090909,
-        "num_power_samples": 22,
-        "peak_bf16_at_obs_clk_tflops": 3520.1,
-        "pct_peak_at_obs_clk": 36.9
+        "rounds": 3,
+        "iters": 1380,
+        "ms_per_iter": 3.301851222826087,
+        "sustained_tflops": 1331.9941494334407,
+        "mean_power_w": 974.5543749999999,
+        "round_power_w": [
+          964.8,
+          990.1,
+          974.6
+        ],
+        "max_power_w": 1002.75,
+        "tflops_per_watt": 1.3667725307101934,
+        "mean_sm_clock_mhz": 1466.0625,
+        "mean_temp_c": 65.71529411764706,
+        "num_power_samples": 50,
+        "peak_bf16_at_obs_clk_tflops": 1777.5,
+        "pct_peak_at_obs_clk": 74.9,
+        "interleaved": true
       },
       "tlx_2610": {
-        "iters": 600,
-        "ms_per_iter": 3.0312325032552083,
-        "sustained_tflops": 1450.9103166388538,
-        "mean_power_w": 793.8195652173912,
-        "max_power_w": 1014.6,
-        "tflops_per_watt": 1.8277583221843559,
-        "mean_sm_clock_mhz": 1365.6521739130435,
-        "mean_temp_c": 58.856521739130436,
-        "num_power_samples": 23,
-        "peak_bf16_at_obs_clk_tflops": 3311.5,
-        "pct_peak_at_obs_clk": 43.8
+        "rounds": 3,
+        "iters": 1560,
+        "ms_per_iter": 2.9209545428936297,
+        "sustained_tflops": 1505.688105213406,
+        "mean_power_w": 969.6605263157894,
+        "round_power_w": [
+          988.3,
+          969.7,
+          940.3
+        ],
+        "max_power_w": 1009.51,
+        "tflops_per_watt": 1.5527992161692354,
+        "mean_sm_clock_mhz": 1393.6842105263158,
+        "mean_temp_c": 64.86157894736841,
+        "num_power_samples": 56,
+        "peak_bf16_at_obs_clk_tflops": 1689.7,
+        "pct_peak_at_obs_clk": 89.1,
+        "interleaved": true
       },
       "cudnn": {
-        "iters": 530,
-        "ms_per_iter": 3.430720951872052,
-        "sustained_tflops": 1281.9598483240395,
-        "mean_power_w": 763.5871428571429,
-        "max_power_w": 1001.79,
-        "tflops_per_watt": 1.6788651568009407,
-        "mean_sm_clock_mhz": 1437.3333333333333,
-        "mean_temp_c": 59.3947619047619,
-        "num_power_samples": 21,
-        "peak_bf16_at_obs_clk_tflops": 3485.3,
-        "pct_peak_at_obs_clk": 36.8
+        "rounds": 3,
+        "iters": 1370,
+        "ms_per_iter": 3.3320920197860056,
+        "sustained_tflops": 1319.9054782966205,
+        "mean_power_w": 968.0970588235296,
+        "round_power_w": [
+          739.0,
+          968.1,
+          980.0
+        ],
+        "max_power_w": 1010.01,
+        "tflops_per_watt": 1.363402012501332,
+        "mean_sm_clock_mhz": 1471.1176470588234,
+        "mean_temp_c": 64.49705882352941,
+        "num_power_samples": 52,
+        "peak_bf16_at_obs_clk_tflops": 1783.6,
+        "pct_peak_at_obs_clk": 74.0,
+        "interleaved": true
       }
     },
     "N16384_causal_bwd": {
       "our_tlx": {
-        "iters": 390,
-        "ms_per_iter": 4.61691644130609,
-        "sustained_tflops": 1190.7423945764076,
-        "mean_power_w": 788.0877272727273,
-        "max_power_w": 1007.93,
-        "tflops_per_watt": 1.5109261994183254,
-        "mean_sm_clock_mhz": 1410.5454545454545,
-        "mean_temp_c": 56.59818181818182,
-        "num_power_samples": 22,
-        "peak_bf16_at_obs_clk_tflops": 3420.3,
-        "pct_peak_at_obs_clk": 34.8
+        "rounds": 3,
+        "iters": 1020,
+        "ms_per_iter": 4.4888941147748165,
+        "sustained_tflops": 1224.7021200133124,
+        "mean_power_w": 983.4417647058823,
+        "round_power_w": [
+          958.5,
+          992.1,
+          983.4
+        ],
+        "max_power_w": 1008.99,
+        "tflops_per_watt": 1.245322462362155,
+        "mean_sm_clock_mhz": 1433.6875,
+        "mean_temp_c": 65.165,
+        "num_power_samples": 49,
+        "peak_bf16_at_obs_clk_tflops": 1738.2,
+        "pct_peak_at_obs_clk": 70.5,
+        "interleaved": true
       },
       "fa4": {
-        "iters": 360,
-        "ms_per_iter": 5.041420152452257,
-        "sustained_tflops": 1090.478074160486,
-        "mean_power_w": 972.5500000000001,
-        "max_power_w": 1010.08,
-        "tflops_per_watt": 1.1212565669225087,
-        "mean_sm_clock_mhz": 1430.2608695652175,
-        "mean_temp_c": 59.37652173913044,
-        "num_power_samples": 23,
-        "peak_bf16_at_obs_clk_tflops": 3468.1,
-        "pct_peak_at_obs_clk": 31.4
+        "rounds": 3,
+        "iters": 930,
+        "ms_per_iter": 4.969141018775201,
+        "sustained_tflops": 1106.3397311745125,
+        "mean_power_w": 971.1920000000001,
+        "round_power_w": [
+          971.2,
+          976.4,
+          971.0
+        ],
+        "max_power_w": 1006.92,
+        "tflops_per_watt": 1.1391565531578847,
+        "mean_sm_clock_mhz": 1473.235294117647,
+        "mean_temp_c": 64.8435294117647,
+        "num_power_samples": 49,
+        "peak_bf16_at_obs_clk_tflops": 1786.2,
+        "pct_peak_at_obs_clk": 61.9,
+        "interleaved": true
       },
       "tlx_2610": {
-        "iters": 370,
-        "ms_per_iter": 4.9590450802364865,
-        "sustained_tflops": 1108.5920877770752,
-        "mean_power_w": 778.809,
-        "max_power_w": 1009.79,
-        "tflops_per_watt": 1.4234453990350333,
-        "mean_sm_clock_mhz": 1498.3,
-        "mean_temp_c": 55.156499999999994,
-        "num_power_samples": 20,
-        "peak_bf16_at_obs_clk_tflops": 3633.1,
-        "pct_peak_at_obs_clk": 30.5
+        "rounds": 3,
+        "iters": 930,
+        "ms_per_iter": 4.856785928049395,
+        "sustained_tflops": 1131.9333856429523,
+        "mean_power_w": 984.2747058823528,
+        "round_power_w": [
+          986.0,
+          984.3,
+          980.7
+        ],
+        "max_power_w": 999.83,
+        "tflops_per_watt": 1.1500177530501823,
+        "mean_sm_clock_mhz": 1503.5294117647059,
+        "mean_temp_c": 64.8905882352941,
+        "num_power_samples": 51,
+        "peak_bf16_at_obs_clk_tflops": 1822.9,
+        "pct_peak_at_obs_clk": 62.1,
+        "interleaved": true
       },
       "cudnn": {
-        "iters": 350,
-        "ms_per_iter": 5.150442592075893,
-        "sustained_tflops": 1067.3952850844612,
-        "mean_power_w": 806.0134782608696,
-        "max_power_w": 1011.95,
-        "tflops_per_watt": 1.324289622783447,
-        "mean_sm_clock_mhz": 1385.0,
-        "mean_temp_c": 56.16565217391304,
-        "num_power_samples": 23,
-        "peak_bf16_at_obs_clk_tflops": 3358.4,
-        "pct_peak_at_obs_clk": 31.8
+        "rounds": 3,
+        "iters": 900,
+        "ms_per_iter": 5.092679036458334,
+        "sustained_tflops": 1079.5021833347732,
+        "mean_power_w": 987.4516666666667,
+        "round_power_w": [
+          956.6,
+          994.2,
+          987.5
+        ],
+        "max_power_w": 1008.13,
+        "tflops_per_watt": 1.0932202757617908,
+        "mean_sm_clock_mhz": 1442.8333333333333,
+        "mean_temp_c": 64.33764705882353,
+        "num_power_samples": 52,
+        "peak_bf16_at_obs_clk_tflops": 1749.3,
+        "pct_peak_at_obs_clk": 61.7,
+        "interleaved": true
       }
     }
   }
