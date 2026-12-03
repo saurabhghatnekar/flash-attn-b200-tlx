@@ -17,3 +17,10 @@ fa4_baseline.json
 full_24case_v1.json
 full_24case_v2.json
 .DS_Store
+
+# LaTeX build intermediates (keep paper/main.pdf and paper/figures/)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out

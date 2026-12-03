@@ -209,73 +209,71 @@ def _bwd_prefix_dv_residual_bshd(
     PREFIX_N: tl.constexpr = 32,
     GQA_RATIO: tl.constexpr = 1,
 ):
-    """Fused (B*H_kv,) causal prefix residual correcting BF16 rounding on keys 0..31 for BOTH dV and dK.
+    """Fused (B*H_q,) causal prefix residual correcting BF16 rounding on keys 0..PREFIX_N-1 for BOTH dV and dK.
 
-    Supports both MHA (`GQA_RATIO==1`) and GQA (`GQA_RATIO>1`, looping over query heads per KV head).
+    Grid is (B*H_q,) for both MHA and GQA so all query heads execute concurrently across SMs:
+      - MHA (`GQA_RATIO==1`): direct BF16 read-modify-write (zero atomics).
+      - GQA (`GQA_RATIO>1`): L2-resident FP32 `tl.atomic_add` into `dv_acc` / `dk_acc` (freeing `dv_corr`
+        registers before computing `dk_corr` to eliminate spilling at `PREFIX_N=128`).
     """
     _BF16_FIXED_GAUGE: tl.constexpr = 4.055517269
     _RCP_LN2: tl.constexpr = 1.4426950408889634
     qk_scale = sm_scale * _RCP_LN2
 
     N_HEAD_KV: tl.constexpr = N_HEAD // GQA_RATIO
-    hz_kv = tl.program_id(0)
-    off_b = hz_kv // N_HEAD_KV
-    off_hkv = hz_kv % N_HEAD_KV
+    hz_q = tl.program_id(0)
+    off_b = hz_q // N_HEAD
+    off_hq = hz_q % N_HEAD
+    off_hkv = off_hq // GQA_RATIO
     q_row_stride: tl.constexpr = N_HEAD * HEAD_DIM
     kv_row_stride: tl.constexpr = N_HEAD_KV * HEAD_DIM
+    q_base = off_b * (N_CTX * q_row_stride) + off_hq * HEAD_DIM
     kv_base = off_b * (N_CTX * kv_row_stride) + off_hkv * HEAD_DIM
 
     idx = tl.arange(0, PREFIX_N)
     dim = tl.arange(0, HEAD_DIM)
+    q_ptrs = q_base + idx[:, None] * q_row_stride + dim[None, :]
     kv_ptrs = kv_base + idx[:, None] * kv_row_stride + dim[None, :]
 
     k = tl.load(K + kv_ptrs)
-    v = tl.load(V + kv_ptrs)
+    q = tl.load(Q + q_ptrs)
     keep = idx[:, None] <= idx[None, :]
 
-    dv_corr_tot = tl.zeros([PREFIX_N, HEAD_DIM], dtype=tl.float32)
-    dk_corr_tot = tl.zeros([PREFIX_N, HEAD_DIM], dtype=tl.float32)
+    qk = tl.dot(k, tl.trans(q))
+    p_exact = tl.where(keep, tl.math.exp2(qk * qk_scale - _BF16_FIXED_GAUGE), 0.0)
+    p_h = p_exact.to(tl.bfloat16)
+    l_exact = tl.sum(p_exact, axis=0)
+    P_exact = p_exact / l_exact[None, :]
 
-    for g in range(0, GQA_RATIO):
-        off_hq = off_hkv * GQA_RATIO + g
-        hz_q = off_b * N_HEAD + off_hq
-        q_base = off_b * (N_CTX * q_row_stride) + off_hq * HEAD_DIM
-        q_ptrs = q_base + idx[:, None] * q_row_stride + dim[None, :]
+    inv_l = tl.load(INV_L + hz_q * N_CTX + idx)
+    do = tl.load(DO + q_ptrs)
+    do_scaled = tl.load(DO_SCALED + q_ptrs)
 
-        q = tl.load(Q + q_ptrs)
-        qk = tl.dot(k, tl.trans(q))
-        p_exact = tl.where(keep, tl.math.exp2(qk * qk_scale - _BF16_FIXED_GAUGE), 0.0)
-        p_h = p_exact.to(tl.bfloat16)
-        l_exact = tl.sum(p_exact, axis=0)
-        P_exact = p_exact / l_exact[None, :]
-
-        inv_l = tl.load(INV_L + hz_q * N_CTX + idx)
-        delta_approx = tl.load(DELTA + hz_q * N_CTX + idx)
-        do = tl.load(DO + q_ptrs)
-        do_scaled = tl.load(DO_SCALED + q_ptrs)
-
-        # 1) Exact dV residual on keys 0..31
-        delta_p = (P_exact - p_h.to(tl.float32) * inv_l[None, :]).to(tl.bfloat16)
-        do_res = (do.to(tl.float32) * inv_l[:, None] - do_scaled.to(tl.float32)).to(tl.bfloat16)
-        dv_corr_tot += tl.dot(delta_p, do) + tl.dot(p_h, do_res)
-
-        # 2) Exact dK residual on keys 0..31
-        dp_exact = tl.dot(v, tl.trans(do))
-        D_exact = tl.sum(P_exact * dp_exact, axis=0)
-        ds_exact = P_exact * (dp_exact - D_exact[None, :])
-        dp_approx = tl.dot(v, tl.trans(do_scaled))
-        ds_approx = (p_h.to(tl.float32) * (dp_approx - delta_approx[None, :])).to(tl.bfloat16)
-        ds_res = (ds_exact - ds_approx.to(tl.float32)).to(tl.bfloat16)
-        dk_corr_tot += tl.dot(ds_res, q) * sm_scale
-
-    dv_orig = tl.load(DV + kv_ptrs).to(tl.float32)
-    dk_orig = tl.load(DK + kv_ptrs).to(tl.float32)
+    # 1) Exact dV residual on keys 0..PREFIX_N-1 (flush immediately to free registers before dK!)
+    delta_p = (P_exact - p_h.to(tl.float32) * inv_l[None, :]).to(tl.bfloat16)
+    do_res = (do.to(tl.float32) * inv_l[:, None] - do_scaled.to(tl.float32)).to(tl.bfloat16)
+    dv_corr = tl.dot(delta_p, do) + tl.dot(p_h, do_res)
     if GQA_RATIO > 1:
-        tl.store(DV + kv_ptrs, dv_orig + dv_corr_tot)
-        tl.store(DK + kv_ptrs, dk_orig + dk_corr_tot)
+        tl.atomic_add(DV + kv_ptrs, dv_corr)
     else:
-        tl.store(DV + kv_ptrs, (dv_orig + dv_corr_tot).to(tl.bfloat16))
-        tl.store(DK + kv_ptrs, (dk_orig + dk_corr_tot).to(tl.bfloat16))
+        dv_orig = tl.load(DV + kv_ptrs).to(tl.float32)
+        tl.store(DV + kv_ptrs, (dv_orig + dv_corr).to(tl.bfloat16))
+
+    # 2) Exact dK residual on keys 0..PREFIX_N-1
+    v = tl.load(V + kv_ptrs)
+    delta_approx = tl.load(DELTA + hz_q * N_CTX + idx)
+    dp_exact = tl.dot(v, tl.trans(do))
+    D_exact = tl.sum(P_exact * dp_exact, axis=0)
+    ds_exact = P_exact * (dp_exact - D_exact[None, :])
+    dp_approx = tl.dot(v, tl.trans(do_scaled))
+    ds_approx = (p_h.to(tl.float32) * (dp_approx - delta_approx[None, :])).to(tl.bfloat16)
+    ds_res = (ds_exact - ds_approx.to(tl.float32)).to(tl.bfloat16)
+    dk_corr = tl.dot(ds_res, q) * sm_scale
+    if GQA_RATIO > 1:
+        tl.atomic_add(DK + kv_ptrs, dk_corr)
+    else:
+        dk_orig = tl.load(DK + kv_ptrs).to(tl.float32)
+        tl.store(DK + kv_ptrs, (dk_orig + dk_corr).to(tl.bfloat16))
 
 
 # ---------------------------------------------------------------------------
@@ -1550,7 +1548,7 @@ def prepare_flash_tlx_bwd(
 
     pre_grid = (N_pad // 128, B * H_q)
     pdel_grid = (2 if gqa_ratio >= 8 else 1, B * H_q)
-    dvres_grid = (B * H_kv,)
+    dvres_grid = (B * H_q,)
     rec_dq_grid = (min(sm_count, triton.cdiv(N, 32) * B * H_q),)
     rec_dkv_grid = (min(sm_count, triton.cdiv(N, 32) * B * H_kv),)
 
@@ -1640,7 +1638,7 @@ def prepare_flash_tlx_bwd(
                 HEAD_DIM=128,
                 PREFIX_N=128 if gqa_ratio >= 8 else 32,
                 GQA_RATIO=gqa_ratio,
-                num_warps=4,
+                num_warps=8 if gqa_ratio >= 8 else 4,
                 num_stages=1,
             )
         if gqa_ratio > 1:

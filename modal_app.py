@@ -693,6 +693,77 @@ def remote_longctx_train() -> dict:
     return run_longctx_train_bench()
 
 
+@app.function(image=image, gpu="B200", timeout=1800)
+def remote_gqa_fix(warmup: int = 15, rep: int = 45) -> dict:
+    """Verify all 36 production checks (incl. 11/11 GQA/MQA) AND re-benchmark 24-case GQA 4:1 & 8:1 grid."""
+    sys.path.insert(0, "/root/project")
+    import torch
+    from bench.harness import (
+        make_cudnn_provider,
+        make_fa4_prepared_provider,
+        make_our_tlx_prepared_provider,
+        time_fn_cuda_events,
+    )
+    from bench.reference import make_inputs
+    from bench.targets_2610 import HEADDIM, attention_flops
+    from bench.verify_production import run_production_verification
+
+    print("=== 1. FULL PRODUCTION VERIFICATION SUITE (36 CHECKS incl. 11/11 GQA/MQA) ===")
+    verify_res = run_production_verification()
+    print("Production verify summary:", verify_res.get("summary"))
+
+    print("\n=== 2. GQA 4:1 & 8:1 HEAD-TO-HEAD BENCHMARK (cuDNN 9.x vs FA4 vs our_tlx) ===")
+    l2_buf = torch.empty(64 * 1024 * 1024, dtype=torch.int32, device="cuda")
+    cudnn = make_cudnn_provider()
+    fa4 = make_fa4_prepared_provider()
+    our_prep = make_our_tlx_prepared_provider()
+    gqa_grid = [
+        (32, 1024, 16, 4),
+        (8, 4096, 16, 4),
+        (2, 16384, 16, 4),
+        (32, 1024, 16, 2),
+        (8, 4096, 16, 2),
+        (2, 16384, 16, 2),
+    ]
+    gqa_bench: dict = {}
+    for B_g, N_g, Hq_g, Hkv_g in gqa_grid:
+        q, k, v, do = make_inputs(B_g, N_g, Hq_g, HEADDIM, seed=0, device="cuda", heads_kv=Hkv_g)
+        for causal in (True, False):
+            mask_name = "causal" if causal else "dense"
+            for direction in ("fwd", "bwd"):
+                key = f"GQA_{Hq_g}x{Hkv_g}_N{N_g}_{mask_name}_{direction}"
+                case_res = {}
+                parts = [f"{key:30s}"]
+                for pname, prov in [("cudnn", cudnn), ("fa4", fa4), ("our_tlx", our_prep)]:
+                    fn = (
+                        prov["prepare_fwd"](q, k, v, causal)
+                        if direction == "fwd"
+                        else prov["prepare_bwd"](q, k, v, do, causal)
+                    )
+                    ms = time_fn_cuda_events(fn, warmup=warmup, rep=rep, l2_flush_buf=l2_buf)
+                    tf = (attention_flops(B_g, N_g, Hq_g, HEADDIM, causal, direction) / (ms * 1e-3)) / 1e12
+                    case_res[pname] = {"ms": ms, "tflops": tf}
+                    parts.append(f"{pname}={tf:6.1f}")
+                pct_fa = (case_res["our_tlx"]["tflops"] / case_res["fa4"]["tflops"] - 1.0) * 100.0
+                pct_cu = (case_res["our_tlx"]["tflops"] / case_res["cudnn"]["tflops"] - 1.0) * 100.0
+                parts.append(f"vs_FA4={pct_fa:+5.1f}% vs_cuDNN={pct_cu:+5.1f}%")
+                gqa_bench[key] = case_res
+                print("  " + " | ".join(parts))
+        del q, k, v, do
+        torch.cuda.empty_cache()
+
+    return {"verify_production": verify_res, "gqa_benchmarks": gqa_bench}
+
+
+@app.function(image=image, gpu="B200", timeout=2400)
+def remote_train_fineweb(num_steps: int = 1500, batch_size: int = 8, seqlen: int = 2048) -> dict:
+    """Train 307M 6-layer Llama/Qwen Causal LM on real FineWeb-Edu 10B (24.58M tokens) with val perplexity."""
+    sys.path.insert(0, "/root/project")
+    from bench.train_fineweb import run_train_fineweb
+
+    return run_train_fineweb(num_steps=num_steps, batch_size=batch_size, seqlen=seqlen)
+
+
 @app.local_entrypoint()
 def main(
     mode: str = "probe",
@@ -745,6 +816,14 @@ def main(
             Path(out_json).write_text(json.dumps(res, indent=2))
     elif mode == "longctx_train":
         res = remote_longctx_train.remote()
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "gqa_fix":
+        res = remote_gqa_fix.remote(warmup=warmup, rep=rep)
+        if out_json:
+            Path(out_json).write_text(json.dumps(res, indent=2))
+    elif mode == "train_fineweb":
+        res = remote_train_fineweb.remote(num_steps=1500, batch_size=8, seqlen=2048)
         if out_json:
             Path(out_json).write_text(json.dumps(res, indent=2))
     elif mode == "diag_23":

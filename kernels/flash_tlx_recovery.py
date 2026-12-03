@@ -108,7 +108,7 @@ def _fwd_sparse_recovery_bshd(
                 alpha = tl.where(m_new > float("-inf"), tl.exp(m_i - m_new), 0.0)
                 p = tl.where(valid, tl.exp(s - m_new[:, None]), 0.0)
                 l_i = l_i * alpha + tl.sum(p, axis=1)
-                acc = acc * alpha[:, None] + tl.dot(p, v_f32, input_precision="tf32")
+                acc = acc * alpha[:, None] + tl.dot(p, v_f32, input_precision="tf32x3")
                 m_i = m_new
 
             o = acc / l_i[:, None]
@@ -239,7 +239,7 @@ def _bwd_sparse_recovery_dq_delta_bshd(
                 p = tl.where(valid, tl.exp(s - m_i[:, None]) * inv_l[:, None], 0.0)
                 dp = tl.dot(do_bf16, tl.trans(v_bf16))
                 ds = p * (dp - d_i[:, None]) * sm_scale
-                dq += tl.dot(ds, k_bf16.to(tl.float32), input_precision="tf32")
+                dq += tl.dot(ds, k_bf16.to(tl.float32), input_precision="tf32x3")
 
             tl.store(
                 DQ + q_base + offs_m[:, None] * q_row_stride + offs_d[None, :],
@@ -339,10 +339,10 @@ def _bwd_sparse_recovery_dkv_bshd(
                     if CAUSAL:
                         valid = valid & (offs_n[:, None] <= offs_m[None, :])
                     pT = tl.where(valid, tl.exp(sT - m_i[None, :]) * inv_l[None, :], 0.0)
-                    dv += tl.dot(pT, do_bf16.to(tl.float32), input_precision="tf32")
+                    dv += tl.dot(pT, do_bf16.to(tl.float32), input_precision="tf32x3")
                     dpT = tl.dot(v_bf16, tl.trans(do_bf16))
                     dsT = pT * (dpT - d_i[None, :]) * sm_scale
-                    dk += tl.dot(dsT, q_bf16.to(tl.float32), input_precision="tf32")
+                    dk += tl.dot(dsT, q_bf16.to(tl.float32), input_precision="tf32x3")
 
             tl.store(
                 DK + kv_base + offs_n[:, None] * kv_row_stride + offs_d[None, :],
