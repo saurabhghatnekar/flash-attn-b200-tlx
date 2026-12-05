@@ -1,0 +1,6 @@
+name = "flash-attn-b200-formal"
+version = "0.1.0"
+defaultTargets = ["FlashAttnB200Formal"]
+
+[[lean_lib]]
+name = "FlashAttnB200Formal"

@@ -1,0 +1,55 @@
+name: Lean 4 Formal Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "formal/**"
+      - ".github/workflows/formal-lean.yml"
+  pull_request:
+    paths:
+      - "formal/**"
+      - ".github/workflows/formal-lean.yml"
+  workflow_dispatch:
+
+jobs:
+  verify-lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean 4 (elan)
+        run: |
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build Lean 4 proofs
+        working-directory: formal
+        run: lake build
+
+      - name: Audit axioms (zero sorry, zero native_decide)
+        working-directory: formal
+        run: |
+          OUTPUT=$(lake env lean --stdin <<'EOF'
+          import FlashAttnB200Formal
+          #print axioms FlashAttnB200Formal.Theorem1.theorem1_universal_bounds
+          #print axioms FlashAttnB200Formal.Theorem1.theorem1_always_pos_finite
+          #print axioms FlashAttnB200Formal.Theorem1.theorem1_monotone
+          #print axioms FlashAttnB200Formal.Theorem1.theorem1_exact_lower_saturation
+          #print axioms FlashAttnB200Formal.Theorem1.theorem1_exact_upper_saturation
+          #print axioms FlashAttnB200Formal.Theorem1.theorem1_unclamped_upper_wrap
+          #print axioms FlashAttnB200Formal.Theorem1.theorem1_unclamped_lower_borrow_wrap
+          #print axioms FlashAttnB200Formal.Theorem4.theorem4_overflow_soundness
+          #print axioms FlashAttnB200Formal.Theorem4.theorem4_all_nan_underflow_soundness
+          #print axioms FlashAttnB200Formal.BarrierProtocol.ring_phase_flips_every_lap
+          #print axioms FlashAttnB200Formal.BarrierProtocol.ring_no_overwrite
+          #print axioms FlashAttnB200Formal.BarrierProtocol.ring_deadlock_free
+          #print axioms FlashAttnB200Formal.BarrierProtocol.swapQ1V0_acyclic
+          #print axioms FlashAttnB200Formal.BarrierProtocol.clc_phase_lockstep
+          EOF
+          )
+          echo "$OUTPUT"
+          if echo "$OUTPUT" | grep -qE "sorryAx|Lean\.ofReduceBool"; then
+            echo "ERROR: Found disallowed axiom (sorryAx or Lean.ofReduceBool)!"
+            exit 1
+          fi
