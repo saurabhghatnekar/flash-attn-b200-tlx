@@ -155,6 +155,18 @@ out.sum().backward()
 
 ---
 
+## Future Scope & Production Roadmap
+
+To bridge the gap from a specialized `d=128` Blackwell research suite to a universal drop-in production attention backend:
+
+- **Zero-copy `varlen` / `cu_seqlens` document packing:** Reuse the existing flat 2D `[total_tokens, H*D]` TMA `TensorDescriptor` layout and 1-CTA Hardware CLC dynamic load balancing across packed variable-length documents—combining per-document `HAS_TAIL_MASK` boundary masking, predicated `tl.store` only on each document's trailing partial `O` tile, zero-masked out-of-document rows before TMA `store_reduce="add"` for `dQ/dK/dV`, and per-document `(doc_id, kv_head)` prefix exactness and `KV_FAIL_MASK` recovery.
+- **Eliminating the custom `fbtriton` source build:** Migrate to the upstream PyPI plugin wheel (`triton` + `triton-utlx` from `triton-lang/triton-ext`) once multi-CTA (`SUPPORTS_MULTI_CTA`) and Hardware CLC parity lands (or ship prebuilt wheels / an optional CuTe DSL / CUTLASS backend for zero-Triton-fork deployment).
+- **Hybrid dispatch & expanded feature matrix:** Add automatic dispatch routing short sequences (`N ≤ 2K`) or non-`128` head dimensions (`d ∈ {64, 256}`, sliding-window/custom masks) to FA4/cuDNN for zero regressions anywhere, plus FP8/NVFP4 operands and NVIDIA Vera Rubin (`sm_107a`) tuning.
+- **Extreme-length (`N ≥ 64K–128K`) training stability:** Validate multi-billion-token pretraining convergence and add optional periodic FP32 `dQ` staging to bound direct BF16 `dQ` accumulation drift beyond `32K`.
+- **Broader Lean 4 formal coverage:** Extend [`formal/`](formal/) to mechanize backward clamping, recovery `(m_i, inv_l)` invariants, and cross-kernel `KV_FAIL_MASK` dispatch protocols.
+
+---
+
 ## Repository Layout
 
 | Path | Description |
